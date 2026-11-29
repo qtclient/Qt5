@@ -119,14 +119,16 @@ void qtRegisterEventHandlerJs(int index) {
         //    focus helper, which closes the keyboard, once Qt had its turn.
         // Nothing else focuses the input on touch, so taps and drags on lists,
         // the map or buttons never open the keyboard or cancel the gesture.
-        let imeGesture = { x: 0, y: 0, moved: false };
-        let deepActiveElement = () => {
+        // Parenthesized: a comma outside parentheses would split EM_ASM's
+        // macro arguments.
+        let imeGesture = ({ x: 0, y: 0, moved: false });
+        let deepActiveElement = (() => {
             let active = document.activeElement;
             while (active && active.shadowRoot && active.shadowRoot.activeElement)
                 active = active.shadowRoot.activeElement;
             return active;
-        };
-        let syncImeFocusOnGesture = (arg) => {
+        });
+        let syncImeFocusOnGesture = ((arg) => {
             if (!(arg instanceof Event))
                 return;
             const type = arg.type;
@@ -196,7 +198,7 @@ void qtRegisterEventHandlerJs(int index) {
                 }
             } catch (e) {
             }
-        };
+        });
         let handler = (arg) => {
 
             pinDispatchState(arg);
