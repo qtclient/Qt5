@@ -15,6 +15,10 @@
 #include <QClipboard>
 #endif
 #include <QtGui/qtextobject.h>
+#include <QtCore/qmetaobject.h>
+
+#include <algorithm>
+#include <optional>
 
 QT_BEGIN_NAMESPACE
 
@@ -254,9 +258,130 @@ void QWasmInputContext::updateGeometry()
         qCDebug(qLcQpaWasmInputContext) << Q_FUNC_INFO << "propagating inputItemRectangle:" << inputItemRectangle;
         m_inputElement["style"].set("left", std::to_string(inputItemRectangle.x()) + "px");
         m_inputElement["style"].set("top", std::to_string(inputItemRectangle.y()) + "px");
-        m_inputElement["style"].set("width", "1px");
-        m_inputElement["style"].set("height", "1px");
+        // The element covers the field (still invisible and below the canvas):
+        // the touch gesture handler (qwasmsuspendresumecontrol.cpp) opens the
+        // virtual keyboard for taps inside this rectangle only.
+        m_inputElement["style"].set("width", std::to_string(std::max(1, inputItemRectangle.width())) + "px");
+        m_inputElement["style"].set("height", std::to_string(std::max(1, inputItemRectangle.height())) + "px");
     }
+}
+
+bool QWasmInputContext::inputElementHasFocus() const
+{
+    if (m_inputElement.isNull())
+        return false;
+    emscripten::val root = m_inputElement.call<emscripten::val>("getRootNode");
+    if (root.isNull() || root.isUndefined())
+        return false;
+    emscripten::val active = root["activeElement"];
+    return !active.isNull() && !active.isUndefined() && active.strictlyEquals(m_inputElement);
+}
+
+namespace {
+
+bool acceptsTextInput(QObject *object)
+{
+    if (!object)
+        return false;
+    const QVariant visible = object->property("visible");
+    const QVariant enabled = object->property("enabled");
+    if ((visible.isValid() && !visible.toBool()) || (enabled.isValid() && !enabled.toBool()))
+        return false;
+    QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
+    QCoreApplication::sendEvent(object, &query);
+    return query.value(Qt::ImEnabled).toBool() && !query.value(Qt::ImReadOnly).toBool();
+}
+
+// QQuickItem's invokables, reached through the meta-object (no QtQuick link).
+QObject *nextInFocusChain(QObject *item)
+{
+    const QMetaObject *mo = item->metaObject();
+    const int index = mo->indexOfMethod("nextItemInFocusChain(bool)");
+    if (index < 0)
+        return nullptr;
+    const QMetaMethod method = mo->method(index);
+    QObject *next = nullptr;
+    // Returns a QQuickItem*: a QObject pointer of the same layout.
+    QMetaMethodReturnArgument ret{ method.returnMetaType().iface(), method.typeName(), &next };
+    if (!method.invoke(item, Qt::DirectConnection, ret, true))
+        return nullptr;
+    return next;
+}
+
+std::optional<QPointF> scenePosition(QObject *item)
+{
+    QPointF position;
+    if (!QMetaObject::invokeMethod(item, "mapToGlobal", Qt::DirectConnection, qReturnArg(position),
+                                   QPointF(0, 0)))
+        return std::nullopt;
+    return position;
+}
+
+} // namespace
+
+QObject *QWasmInputContext::nextTextItem() const
+{
+    if (!m_focusObject)
+        return nullptr;
+    const std::optional<QPointF> from = scenePosition(m_focusObject);
+    if (!from)
+        return nullptr;
+    QObject *item = m_focusObject;
+    for (int step = 0; step < 32; ++step) {
+        item = nextInFocusChain(item);
+        if (!item || item == m_focusObject)
+            return nullptr;
+        if (!acceptsTextInput(item))
+            continue;
+        // Only forward (reading order): the chain wraps from the last field
+        // back to the first, and that one's Enter must submit.
+        const std::optional<QPointF> to = scenePosition(item);
+        if (!to)
+            return nullptr;
+        const bool below = to->y() > from->y() + 2;
+        const bool rightOnRow = qAbs(to->y() - from->y()) <= 2 && to->x() > from->x();
+        return (below || rightOnRow) ? item : nullptr;
+    }
+    return nullptr;
+}
+
+std::string QWasmInputContext::enterKeyHint()
+{
+    m_enterNextItem = nullptr;
+    QInputMethodQueryEvent query(Qt::ImEnterKeyType | Qt::ImHints);
+    QCoreApplication::sendEvent(m_focusObject, &query);
+    switch (static_cast<Qt::EnterKeyType>(query.value(Qt::ImEnterKeyType).toInt())) {
+    case Qt::EnterKeyReturn: return "enter";
+    case Qt::EnterKeyDone: return "done";
+    case Qt::EnterKeyGo: return "go";
+    case Qt::EnterKeySend: return "send";
+    case Qt::EnterKeySearch: return "search";
+    case Qt::EnterKeyNext: return "next";
+    case Qt::EnterKeyPrevious: return "previous";
+    case Qt::EnterKeyDefault: break;
+    }
+    // Default: like a form on a phone, "Next" while a text field follows in
+    // the tab chain (touch input moves there on Enter), else "Go" for a
+    // password (the form's submit) and the plain return key otherwise.
+    if (QObject *next = nextTextItem()) {
+        m_enterNextItem = next;
+        return "next";
+    }
+    if (Qt::InputMethodHints(query.value(Qt::ImHints).toInt()).testFlag(Qt::ImhHiddenText))
+        return "go";
+    return {};
+}
+
+bool QWasmInputContext::moveFocusOnEnter()
+{
+    if (!m_touchInput || !m_enterNextItem || !isActive())
+        return false;
+    QObject *next = m_enterNextItem;
+    m_enterNextItem = nullptr;
+    if (!acceptsTextInput(next))
+        return false;
+    // The keyboard stays up: updateInputElement keeps the focused element.
+    return QMetaObject::invokeMethod(next, "forceActiveFocus", Qt::DirectConnection);
 }
 
 void QWasmInputContext::updateInputElement()
@@ -273,7 +398,10 @@ void QWasmInputContext::updateInputElement()
         if (!m_inputElement.isNull()) {
             m_inputElement.set("value", "");
             m_inputElement.set("inputMode", std::string("none"));
+            m_inputElement.call<void>("removeAttribute", std::string("data-qt-text-field"));
+            m_inputElement.call<void>("removeAttribute", std::string("enterkeyhint"));
         }
+        m_enterNextItem = nullptr;
 
         if (focusWindow) {
             focusWindow->focus();
@@ -311,22 +439,30 @@ void QWasmInputContext::updateInputElement()
 
     QInputMethodQueryEvent query((Qt::InputMethodQueries(Qt::ImHints)));
     QCoreApplication::sendEvent(m_focusObject, &query);
-    // iOS dismisses the keyboard when a focused <input>'s type changes
-    // (login email echoMode ↔ password). Only write type when it differs.
-    {
-        const bool hidden = Qt::InputMethodHints(query.value(Qt::ImHints).toInt())
-                                    .testFlag(Qt::ImhHiddenText);
-        const std::string wantType = hidden ? "password" : "text";
-        const std::string curType = m_inputElement["type"].isString()
-                ? m_inputElement["type"].as<std::string>()
-                : std::string();
-        if (curType != wantType)
-            m_inputElement.set("type", wantType);
-    }
+    const Qt::InputMethodHints imHints = static_cast<Qt::InputMethodHints>(query.value(Qt::ImHints).toInt());
+    const bool hidden = imHints.testFlag(Qt::ImhHiddenText);
+
+    // Always type "text": iOS dismisses the keyboard when a focused <input>'s
+    // type changes (Next from an e-mail to a password field), and a password
+    // input invites Safari's AutoFill. The element is invisible; a hidden
+    // field only needs the keyboard without suggestions or corrections.
+    const std::string curType = m_inputElement["type"].isString()
+            ? m_inputElement["type"].as<std::string>()
+            : std::string();
+    if (curType != "text")
+        m_inputElement.set("type", std::string("text"));
+    const bool literal = hidden || imHints.testFlag(Qt::ImhSensitiveData)
+            || imHints.testFlag(Qt::ImhNoPredictiveText)
+            || (imHints & (Qt::ImhEmailCharactersOnly | Qt::ImhUrlCharactersOnly));
+    m_inputElement.call<void>("setAttribute", std::string("autocorrect"), std::string(literal ? "off" : "on"));
+    m_inputElement.call<void>("setAttribute", std::string("autocapitalize"),
+                              std::string(literal || imHints.testFlag(Qt::ImhNoAutoUppercase) ? "off" : "sentences"));
+    m_inputElement.set("spellcheck", !literal);
+    // iOS zooms the page into an input whose text is smaller than 16px.
+    m_inputElement["style"].set("fontSize", std::string("16px"));
 
 // change inputmode to suit Qt imhints
 
-    Qt::InputMethodHints imHints = static_cast<Qt::InputMethodHints>(query.value(Qt::ImHints).toInt());
     std::string inMode = "text";
 
     if (imHints & Qt::ImhDigitsOnly)
@@ -342,7 +478,26 @@ void QWasmInputContext::updateInputElement()
     // search ??
     m_inputElement.set("inputMode",inMode);
 
-    m_inputElement.call<void>("focus");
+    const std::string hint = enterKeyHint();
+    if (hint.empty())
+        m_inputElement.call<void>("removeAttribute", std::string("enterkeyhint"));
+    else
+        m_inputElement.call<void>("setAttribute", std::string("enterkeyhint"), hint);
+    m_inputElement.call<void>("setAttribute", std::string("data-qt-text-field"), std::string("1"));
+
+    // Touch input behaves like a mobile platform: a text item taking Qt focus
+    // (the game's chat line always has it) does not open the virtual
+    // keyboard. The keyboard opens when the user taps the field — the gesture
+    // handler focuses this element then — and stays while focus moves between
+    // fields. Until then the window's focus helper keeps the key events, so a
+    // hardware keyboard still types into the field.
+    if (m_touchInput && !inputElementHasFocus()) {
+        focusWindow->focus();
+        return;
+    }
+    emscripten::val options = emscripten::val::object();
+    options.set("preventScroll", true);
+    m_inputElement.call<void>("focus", options);
 }
 
 void QWasmInputContext::setFocusObject(QObject *object)
