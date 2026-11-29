@@ -217,6 +217,7 @@ private:
 
     WId m_winId = 0;
     bool m_wantCapture = false;
+    bool m_swallowEnterRelease = false;
     bool m_hasTitle = false;
     bool m_needsCompositor = false;
     long m_requestAnimationFrameId = -1;

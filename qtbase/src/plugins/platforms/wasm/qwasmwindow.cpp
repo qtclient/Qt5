@@ -698,6 +698,20 @@ void QWasmWindow::handleKeyForInputContextEvent(const KeyEvent &keyEvent)
 
     qCDebug(qLcQpaWasmInputContext) << "processKey as KeyEvent";
     emscripten::val event = keyEvent.webEvent;
+    // The virtual keyboard's "Next": focus the next text field instead of
+    // delivering Enter (its release follows the press it replaced).
+    if (keyEvent.key == Qt::Key_Return || keyEvent.key == Qt::Key_Enter) {
+        QWasmInputContext *inputContext = QWasmIntegration::get()->wasmInputContext();
+        if (keyEvent.type == EventType::KeyDown && inputContext->moveFocusOnEnter())
+            m_swallowEnterRelease = true;
+        if (m_swallowEnterRelease) {
+            if (keyEvent.type == EventType::KeyUp)
+                m_swallowEnterRelease = false;
+            event.call<void>("preventDefault");
+            event.call<void>("stopImmediatePropagation");
+            return;
+        }
+    }
     if (processKeyForInputContext(keyEvent))
         event.call<void>("preventDefault");
     event.call<void>("stopImmediatePropagation");
@@ -803,6 +817,10 @@ void QWasmWindow::processPointer(const PointerEvent &event)
     case EventType::PointerDown:
         if (event.isTargetedForQtElement())
             m_window.call<void>("setPointerCapture", event.pointerId);
+        // Touch and pen presses switch the input context to mobile keyboard
+        // behaviour (keyboard only for taps on a text field), a mouse back.
+        if (QWasmInputContext *inputContext = QWasmIntegration::get()->wasmInputContext())
+            inputContext->setTouchInput(event.pointerType != PointerType::Mouse);
 
         if ((window()->flags() & Qt::WindowDoesNotAcceptFocus)
                     != Qt::WindowDoesNotAcceptFocus

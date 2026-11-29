@@ -105,36 +105,94 @@ void qtRegisterEventHandlerJs(int index) {
                      && !arg.ctrlKey && !arg.metaKey)
                 arg.preventDefault();
         };
-        // iOS Safari only raises the keyboard for focus() on the user-gesture
-        // stack. JSPI queues pointerdown and C++ focuses the IME input after
-        // dispatch (resume() continues as a microtask too) — too late. When Qt
-        // already configured the input for text (inputMode !== "none", e.g.
-        // login forceActiveFocus), re-focus it here during the tap. Never use
-        // inputMode "none" as a "prime": Safari will not upgrade that session
-        // when C++ later sets a real mode.
+        // Mobile keyboard policy (with QWasmInputContext, touch input): the
+        // virtual keyboard opens when the user taps the focused text field,
+        // never because a text item merely holds Qt focus. iOS Safari raises
+        // the keyboard only for focus() on the user-gesture stack, and JSPI runs
+        // the C++ handlers after dispatch, so the decision is made here, while
+        // the browser dispatches the touch:
+        //  - QWasmInputContext marks the IME input with data-qt-text-field and
+        //    sizes it to the field (invisible, below the canvas);
+        //  - a press or release inside that rectangle focuses it (the release
+        //    covers a tap on another field: Qt moved focus there on the press);
+        //  - a tap (not a drag) elsewhere hands focus back to the window's
+        //    focus helper, which closes the keyboard, once Qt had its turn.
+        // Nothing else focuses the input on touch, so taps and drags on lists,
+        // the map or buttons never open the keyboard or cancel the gesture.
+        let imeGesture = { x: 0, y: 0, moved: false };
+        let deepActiveElement = () => {
+            let active = document.activeElement;
+            while (active && active.shadowRoot && active.shadowRoot.activeElement)
+                active = active.shadowRoot.activeElement;
+            return active;
+        };
         let syncImeFocusOnGesture = (arg) => {
-            if (!(arg instanceof Event) || arg.type !== "pointerdown")
+            if (!(arg instanceof Event))
+                return;
+            const type = arg.type;
+            if (type !== "pointerdown" && type !== "pointerup" && type !== "pointermove")
                 return;
             if (arg.pointerType !== "touch" && arg.pointerType !== "pen")
                 return;
+            if (type === "pointermove") {
+                if (Math.abs(arg.clientX - imeGesture.x) > 10 || Math.abs(arg.clientY - imeGesture.y) > 10)
+                    imeGesture.moved = true;
+                return;
+            }
+            if (type === "pointerdown")
+                imeGesture = { x: arg.clientX, y: arg.clientY, moved: false };
             try {
-                const path = arg.composedPath();
-                for (const node of path) {
-                    if (!node || !node.classList || !node.classList.contains("qt-window"))
-                        continue;
-                    const input = node.querySelector(":scope > .qt-window-input-element");
-                    if (!input)
+                let win = null;
+                for (const node of arg.composedPath()) {
+                    if (node && node.classList && node.classList.contains("qt-window")) {
+                        win = node;
                         break;
-                    const mode = input.inputMode || "text";
-                    if (mode === "none")
-                        break;
-                    let active = document.activeElement;
-                    while (active && active.shadowRoot && active.shadowRoot.activeElement)
-                        active = active.shadowRoot.activeElement;
-                    if (active === input)
+                    }
+                }
+                if (!win)
+                    return;
+                const input = win.querySelector(":scope > .qt-window-input-element");
+                const helper = win.querySelector(":scope > .qt-window-focus-helper");
+                if (!input)
+                    return;
+                const inside = () => {
+                    if (!input.hasAttribute("data-qt-text-field"))
+                        return false;
+                    const r = input.getBoundingClientRect();
+                    const slop = 8;
+                    return r.width > 1 && arg.clientX >= r.left - slop && arg.clientX <= r.right + slop
+                        && arg.clientY >= r.top - slop && arg.clientY <= r.bottom + slop;
+                };
+                if (inside()) {
+                    // Focused without a gesture (e.g. before the first touch)
+                    // means no keyboard on iOS: focus again inside this one.
+                    if (deepActiveElement() === input && input.qtKeyboardShown)
+                        return;
+                    if (deepActiveElement() === input)
                         input.blur();
                     input.focus({ preventScroll: true });
-                    break;
+                    if (!input.qtKeyboardListener) {
+                        input.qtKeyboardListener = true;
+                        input.addEventListener("blur", () => { input.qtKeyboardShown = false; });
+                    }
+                    input.qtKeyboardShown = true;
+                    return;
+                }
+                if (type === "pointerup" && !imeGesture.moved && deepActiveElement() === input) {
+                    // Let Qt handle the tap first: it may have moved focus to
+                    // another field, whose rectangle then holds this point.
+                    const x = arg.clientX, y = arg.clientY;
+                    setTimeout(() => {
+                        if (deepActiveElement() !== input || !input.hasAttribute("data-qt-text-field"))
+                            return;
+                        const r = input.getBoundingClientRect();
+                        if (x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 8 && y <= r.bottom + 8)
+                            return;
+                        if (helper)
+                            helper.focus({ preventScroll: true });
+                        else
+                            input.blur();
+                    }, 50);
                 }
             } catch (e) {
             }

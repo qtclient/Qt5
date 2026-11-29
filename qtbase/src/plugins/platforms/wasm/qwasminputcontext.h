@@ -9,6 +9,7 @@
 #include <qpa/qplatforminputcontext.h>
 #include <private/qstdweb_p.h>
 #include <QtCore/qloggingcategory.h>
+#include <QtCore/qpointer.h>
 
 #include <emscripten/bind.h>
 #include <emscripten/html5.h>
@@ -55,8 +56,19 @@ public:
         return m_focusObject && m_inputMethodAccepted;
     }
 
+    // The last pointer press was a touch (or pen): behave like a mobile
+    // platform, where the virtual keyboard opens only when the user taps a
+    // text field, not whenever a text item holds Qt focus.
+    void setTouchInput(bool touch) { m_touchInput = touch; }
+    // Touch input: the keyboard's Enter ("Next") moves focus to the next text
+    // field instead of being delivered. True when it did.
+    bool moveFocusOnEnter();
+
 private:
     void updateInputElement();
+    bool inputElementHasFocus() const;
+    std::string enterKeyHint();
+    QObject *nextTextItem() const;
 
 private:
     QString m_preeditString;
@@ -64,6 +76,8 @@ private:
 
     bool m_inputMethodAccepted = false;
     QObject *m_focusObject = nullptr;
+    bool m_touchInput = false;
+    QPointer<QObject> m_enterNextItem;
     emscripten::val m_inputElement = emscripten::val::null();
     QPair<int, int> rangesPair;
 };
