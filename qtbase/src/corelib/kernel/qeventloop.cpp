@@ -172,10 +172,18 @@ int QEventLoop::exec(ProcessEventsFlags flags)
                 if (const std::type_info *ti = abi::__cxa_current_exception_type())
                     type = ti->name();
 #endif
+                const char *detail = type ? type : "";
+#ifdef Q_OS_WASM
+                // No C++ exception: a JavaScript exception (or Emscripten's
+                // unwind) passed through the wasm frames and ran this cleanup.
+                if (!type)
+                    detail = "\nNo C++ exception is active: a JavaScript exception or an"
+                             " Emscripten unwind left the event loop.";
+#endif
                 qWarning("Qt has caught an exception thrown from an event handler. Throwing \n"
                          "exceptions from an event handler is not supported in Qt. \n"
                          "You must not let any exception whatsoever propagate through Qt code.%s%s",
-                         type ? "\nException was of type: " : "", type ? type : "");
+                         type ? "\nException was of type: " : "", detail);
             }
             locker.relock();
             auto threadData = d->threadData.loadRelaxed();

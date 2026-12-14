@@ -66,6 +66,7 @@ public:
 
 private:
     void updateInputElement();
+    void updateInputElementNow();
     bool inputElementHasFocus() const;
     std::string enterKeyHint();
     QObject *nextTextItem() const;
@@ -77,6 +78,8 @@ private:
     bool m_inputMethodAccepted = false;
     QObject *m_focusObject = nullptr;
     bool m_touchInput = false;
+    bool m_updatingInputElement = false;
+    bool m_inputElementUpdatePending = false;
     QPointer<QObject> m_enterNextItem;
     emscripten::val m_inputElement = emscripten::val::null();
     QPair<int, int> rangesPair;

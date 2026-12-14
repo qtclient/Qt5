@@ -1108,6 +1108,14 @@ void QWasmWindow::requestActivateWindow()
 
 void QWasmWindow::focus()
 {
+    // Already focused: focus() again is a no-op for the DOM but not for iOS
+    // Safari, which can blur/refocus and re-run the input context's handlers.
+    emscripten::val root = m_focusHelper.call<emscripten::val>("getRootNode");
+    if (!root.isNull() && !root.isUndefined()) {
+        emscripten::val active = root["activeElement"];
+        if (!active.isNull() && !active.isUndefined() && active.strictlyEquals(m_focusHelper))
+            return;
+    }
     m_focusHelper.call<void>("focus");
 }
 
