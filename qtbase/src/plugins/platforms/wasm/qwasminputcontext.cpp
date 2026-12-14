@@ -299,12 +299,14 @@ QObject *nextInFocusChain(QObject *item)
     const int index = mo->indexOfMethod("nextItemInFocusChain(bool)");
     if (index < 0)
         return nullptr;
-    const QMetaMethod method = mo->method(index);
+    // Returns a QQuickItem*: a QObject pointer of the same layout. Called
+    // through qt_metacall: QMetaMethod::invoke's variadic overload takes a plain
+    // QMetaMethodReturnArgument for the first argument, fails, and warns on
+    // every call ("cannot convert formal parameter 0").
     QObject *next = nullptr;
-    // Returns a QQuickItem*: a QObject pointer of the same layout.
-    QMetaMethodReturnArgument ret{ method.returnMetaType().iface(), method.typeName(), &next };
-    if (!method.invoke(item, Qt::DirectConnection, ret, true))
-        return nullptr;
+    bool forward = true;
+    void *args[] = { &next, &forward };
+    QMetaObject::metacall(item, QMetaObject::InvokeMetaMethod, index, args);
     return next;
 }
 
@@ -385,6 +387,26 @@ bool QWasmInputContext::moveFocusOnEnter()
 }
 
 void QWasmInputContext::updateInputElement()
+{
+    // Focusing the input element or the window's focus helper fires DOM focus
+    // events synchronously; their handlers can move Qt focus and land here
+    // again. Run once more after the outer pass instead of nesting (iOS Safari
+    // looped here hundreds of times a second until the tab was killed).
+    if (m_updatingInputElement) {
+        m_inputElementUpdatePending = true;
+        return;
+    }
+    m_updatingInputElement = true;
+    for (int pass = 0; pass < 2; ++pass) {
+        m_inputElementUpdatePending = false;
+        updateInputElementNow();
+        if (!m_inputElementUpdatePending)
+            break;
+    }
+    m_updatingInputElement = false;
+}
+
+void QWasmInputContext::updateInputElementNow()
 {
     m_inputMethodAccepted = inputMethodAccepted();
 
