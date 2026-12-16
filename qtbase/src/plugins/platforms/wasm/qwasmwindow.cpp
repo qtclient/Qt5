@@ -816,7 +816,7 @@ void QWasmWindow::processPointer(const PointerEvent &event)
     switch (event.type) {
     case EventType::PointerDown:
         if (event.isTargetedForQtElement())
-            m_window.call<void>("setPointerCapture", event.pointerId);
+            dom::setPointerCapture(m_window, event.pointerId);
         // Touch and pen presses switch the input context to mobile keyboard
         // behaviour (keyboard only for taps on a text field), a mouse back.
         if (QWasmInputContext *inputContext = QWasmIntegration::get()->wasmInputContext())
@@ -832,9 +832,8 @@ void QWasmWindow::processPointer(const PointerEvent &event)
         // the virtual keyboard opens or the touch ends. Unguarded
         // releasePointerCapture throws NotFoundError, which escapes Qt's event
         // handler and aborts the wasm instance.
-        if (event.isTargetedForQtElement()
-            && m_window.call<bool>("hasPointerCapture", event.pointerId))
-            m_window.call<void>("releasePointerCapture", event.pointerId);
+        if (event.isTargetedForQtElement())
+            dom::releasePointerCapture(m_window, event.pointerId);
         break;
     default:
         break;

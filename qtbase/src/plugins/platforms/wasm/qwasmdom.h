@@ -58,6 +58,13 @@ QPointF mapPoint(emscripten::val source, emscripten::val target, const QPointF &
 
 void drawImageToWebImageDataArray(const QImage &source, emscripten::val destinationImageData,
                                   const QRect &sourceRect);
+
+// Pointer capture that never throws. Qt handles a queued pointer event after
+// the browser dispatched it (JSPI), when the pointer may no longer be active:
+// set/releasePointerCapture then throw NotFoundError, which escapes Qt's event
+// handler and aborts the wasm instance.
+void setPointerCapture(emscripten::val element, int pointerId);
+void releasePointerCapture(emscripten::val element, int pointerId);
 } // namespace dom
 
 QT_END_NAMESPACE

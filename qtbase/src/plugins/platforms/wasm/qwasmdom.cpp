@@ -14,11 +14,37 @@
 #include <QtCore/qurl.h>
 
 #include <utility>
+
+#include <emscripten/em_js.h>
+#include <emscripten/val.h>
 #include <emscripten/wire.h>
+
+EM_JS_DEPS(qwasmdom_pointer_capture, "$Emval");
+EM_JS(void, qt_wasm_pointer_capture, (emscripten::EM_VAL element, int pointerId, int capture), {
+    try {
+        const target = Emval.toValue(element);
+        if (capture)
+            target.setPointerCapture(pointerId);
+        else if (target.hasPointerCapture(pointerId))
+            target.releasePointerCapture(pointerId);
+    } catch (e) {
+        // NotFoundError: the pointer is no longer active.
+    }
+});
 
 QT_BEGIN_NAMESPACE
 
 namespace dom {
+
+void setPointerCapture(emscripten::val element, int pointerId)
+{
+    qt_wasm_pointer_capture(element.as_handle(), pointerId, 1);
+}
+
+void releasePointerCapture(emscripten::val element, int pointerId)
+{
+    qt_wasm_pointer_capture(element.as_handle(), pointerId, 0);
+}
 namespace {
 std::string dropActionToDropEffect(Qt::DropAction action)
 {

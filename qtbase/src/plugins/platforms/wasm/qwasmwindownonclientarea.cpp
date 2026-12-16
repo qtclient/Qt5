@@ -130,7 +130,7 @@ Resizer::ResizerElement::ResizerElement(ResizerElement &&other) = default;
 
 bool Resizer::ResizerElement::onPointerDown(const PointerEvent &event)
 {
-    m_element.call<void>("setPointerCapture", event.pointerId);
+    dom::setPointerCapture(m_element, event.pointerId);
     m_capturedPointerId = event.pointerId;
 
     m_resizer->startResize(m_edges, event);
@@ -152,8 +152,7 @@ bool Resizer::ResizerElement::onPointerUp(const PointerEvent &event)
         return false;
 
     m_resizer->finishResize();
-    if (m_element.call<bool>("hasPointerCapture", event.pointerId))
-        m_element.call<void>("releasePointerCapture", event.pointerId);
+    dom::releasePointerCapture(m_element, event.pointerId);
     m_capturedPointerId = -1;
     return true;
 }
@@ -380,7 +379,7 @@ QRectF TitleBar::geometry() const
 
 bool TitleBar::onPointerDown(const PointerEvent &event)
 {
-    m_element.call<void>("setPointerCapture", event.pointerId);
+    dom::setPointerCapture(m_element, event.pointerId);
     m_capturedPointerId = event.pointerId;
 
     m_moveStartWindowPosition = m_window->window()->position();
@@ -406,8 +405,7 @@ bool TitleBar::onPointerUp(const PointerEvent &event)
     if (m_capturedPointerId != event.pointerId)
         return false;
 
-    if (m_element.call<bool>("hasPointerCapture", event.pointerId))
-        m_element.call<void>("releasePointerCapture", event.pointerId);
+    dom::releasePointerCapture(m_element, event.pointerId);
     m_capturedPointerId = -1;
     m_window->onNonClientEvent(event);
     return true;

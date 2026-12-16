@@ -15,6 +15,8 @@
 #include <QClipboard>
 #endif
 #include <QtGui/qtextobject.h>
+#include <QtGui/qinputmethod.h>
+#include <QtCore/qtimer.h>
 #include <QtCore/qmetaobject.h>
 
 #include <algorithm>
@@ -227,6 +229,11 @@ void QWasmInputContext::update(Qt::InputMethodQueries queries)
             commitPreeditAndClear();
         updateInputElement();
     }
+    // The IME input element covers the focused field: the touch gesture
+    // handler opens the keyboard for presses inside it, so it must follow
+    // the field (cursor moves, layout changes) and not only focus changes.
+    if (queries & (Qt::ImCursorRectangle | Qt::ImAnchorRectangle | Qt::ImInputItemClipRectangle))
+        updateGeometry();
     QPlatformInputContext::update(queries);
 }
 
@@ -437,6 +444,19 @@ void QWasmInputContext::updateInputElementNow()
     // If there is no focus object, or no visible input panel, remove focus
     QWasmWindow *focusWindow = QWasmWindow::fromWindow(QGuiApplication::focusWindow());
     if (!m_focusObject || !focusWindow || !m_inputMethodAccepted) {
+        // Focus moving from one text field to another can pass through an
+        // item that takes no text (Qt Quick clears the old scope's focus
+        // before it sets the new one). With the virtual keyboard up, tearing
+        // the input down here closes the keyboard between two fields: decide
+        // once those focus changes are done, on the next event loop pass.
+        if (inputElementHasFocus() && !m_teardownPending) {
+            m_teardownPending = true;
+            QTimer::singleShot(0, this, [this] {
+                m_teardownPending = false;
+                updateInputElement();
+            });
+            return;
+        }
         if (!m_inputElement.isNull()) {
             m_inputElement.set("value", "");
             m_inputElement.set("inputMode", std::string("none"));
@@ -551,6 +571,16 @@ void QWasmInputContext::setFocusObject(QObject *object)
         commitPreeditAndClear();
 
     m_focusObject = object;
+
+    // The focus item also moves without an input method update (a dialog
+    // being laid out or animated in, a list scrolling): QInputMethod only
+    // signals its new transform.
+    if (!m_followsInputItem) {
+        m_followsInputItem = true;
+        QInputMethod *inputMethod = QGuiApplication::inputMethod();
+        connect(inputMethod, &QInputMethod::cursorRectangleChanged, this, [this] { updateGeometry(); });
+        connect(inputMethod, &QInputMethod::inputItemClipRectangleChanged, this, [this] { updateGeometry(); });
+    }
 
     updateInputElement();
     QPlatformInputContext::setFocusObject(object);
