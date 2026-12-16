@@ -63,6 +63,13 @@ public:
     // Touch input: the keyboard's Enter ("Next") moves focus to the next text
     // field instead of being delivered. True when it did.
     bool moveFocusOnEnter();
+    // Touch input: whether the focused text field holds `windowPoint` (in the
+    // focus window's coordinates). Asked right after Qt delivered a press, so
+    // a press on another field already moved focus there.
+    bool focusedFieldContains(const QPointF &windowPoint) const;
+    // Touch input: close the virtual keyboard (a tap outside the focused
+    // field). The field keeps Qt focus; the next tap on it opens it again.
+    void dismissKeyboard();
 
 private:
     void updateInputElement();

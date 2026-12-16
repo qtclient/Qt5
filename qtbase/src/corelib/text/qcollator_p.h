@@ -20,6 +20,7 @@
 #include <QtCore/private/qglobal_p.h>
 #include "qcollator.h"
 #include <QList>
+#include <QtCore/qstringlist.h>
 #if QT_CONFIG(icu)
 #include <unicode/ucol.h>
 #elif defined(Q_OS_MACOS)
@@ -45,6 +46,13 @@ typedef QString CollatorKeyType;
 typedef int CollatorType;
 const CollatorType NoCollator = 0;
 
+#elif defined(Q_OS_WASM)
+// The browser's Intl.Collator: the string and the collator options it is
+// compared with (sort keys compare through the same collator).
+typedef QStringList CollatorKeyType;
+typedef bool CollatorType;
+const CollatorType NoCollator = false;
+
 #else // posix - ignores CollatorType collator, only handles system locale
 typedef QList<wchar_t> CollatorKeyType;
 typedef bool CollatorType;
@@ -58,6 +66,10 @@ public:
     QLocale locale;
 #if defined(Q_OS_WIN) && !QT_CONFIG(icu)
     LCID localeID;
+#endif
+#if defined(Q_OS_WASM) && !QT_CONFIG(icu)
+    // Intl.Collator locale and options, as one cache key (see qcollator_wasm.cpp).
+    QString wasmOptions;
 #endif
     Qt::CaseSensitivity caseSensitivity = Qt::CaseSensitive;
     bool numericMode = false;

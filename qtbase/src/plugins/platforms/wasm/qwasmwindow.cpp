@@ -843,6 +843,7 @@ void QWasmWindow::processPointer(const PointerEvent &event)
     const bool eventAccepted = deliverPointerEvent(event);
     if (!eventAccepted && event.type == EventType::PointerDown)
         QGuiApplicationPrivate::instance()->closeAllPopups();
+    trackKeyboardTap(event);
 
     if (eventAccepted) {
         event.webEvent.call<void>("preventDefault");
@@ -856,15 +857,62 @@ void QWasmWindow::processPointer(const PointerEvent &event)
     }
 }
 
+QPointF QWasmWindow::screenPointOf(const PointerEvent &event) const
+{
+    const auto point = platformScreen()->mapFromLocal(
+        dom::mapPoint(event.target(), platformScreen()->element(), event.localPoint));
+    const auto geometryF = platformScreen()->geometry().toRectF();
+    return QPointF(qBound(geometryF.left(), point.x(), geometryF.right()),
+                   qBound(geometryF.top(), point.y(), geometryF.bottom()));
+}
+
+// Mobile keyboard policy, closing half (the opening half needs the user
+// gesture and lives in QWasmSuspendResumeControl's event handler): a tap
+// outside the focused text field closes the virtual keyboard. Decided from
+// Qt's own state when Qt has delivered the press (window system events are
+// synchronous here), so the field Qt focused on that press counts as inside,
+// and nothing the keyboard animation moves afterwards changes the outcome.
+void QWasmWindow::trackKeyboardTap(const PointerEvent &event)
+{
+    if (event.pointerType == PointerType::Mouse)
+        return;
+    QWasmInputContext *inputContext = QWasmIntegration::get()->wasmInputContext();
+    if (!inputContext)
+        return;
+    const QPointF point = screenPointOf(event);
+    switch (event.type) {
+    case EventType::PointerDown:
+        if (event.isPrimary) {
+            m_keyboardTap = KeyboardTap{ event.pointerId, point,
+                    !inputContext->focusedFieldContains(window()->mapFromGlobal(point)) };
+        } else {
+            m_keyboardTap.reset(); // a second finger: a gesture, not a tap
+        }
+        break;
+    case EventType::PointerMove:
+        if (m_keyboardTap && m_keyboardTap->pointerId == event.pointerId
+            && (point - m_keyboardTap->pressPoint).manhattanLength() > 10)
+            m_keyboardTap.reset();
+        break;
+    case EventType::PointerUp:
+        if (m_keyboardTap && m_keyboardTap->pointerId == event.pointerId) {
+            const bool outside = m_keyboardTap->outsideField;
+            m_keyboardTap.reset();
+            if (outside)
+                inputContext->dismissKeyboard();
+        }
+        break;
+    case EventType::PointerCancel:
+        m_keyboardTap.reset();
+        break;
+    default:
+        break;
+    }
+}
+
 bool QWasmWindow::deliverPointerEvent(const PointerEvent &event)
 {
-    const auto pointInScreen = platformScreen()->mapFromLocal(
-        dom::mapPoint(event.target(), platformScreen()->element(), event.localPoint));
-
-    const auto geometryF = platformScreen()->geometry().toRectF();
-    const QPointF targetPointClippedToScreen(
-            qBound(geometryF.left(), pointInScreen.x(), geometryF.right()),
-            qBound(geometryF.top(), pointInScreen.y(), geometryF.bottom()));
+    const QPointF targetPointClippedToScreen = screenPointOf(event);
 
     if (event.pointerType == PointerType::Mouse) {
         const QEvent::Type eventType =

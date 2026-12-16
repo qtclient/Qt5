@@ -15,6 +15,7 @@
 #include "qwasmevent.h"
 
 #include <QtCore/private/qstdweb_p.h>
+#include <optional>
 #include <qpa/qwindowsysteminterface.h>
 #include <qpa/qplatformwindow.h>
 #include <qpa/qplatformwindow_p.h>
@@ -152,6 +153,8 @@ private:
     bool processPointerEnterLeave(const PointerEvent &event);
     void processPointer(const PointerEvent &event);
     bool deliverPointerEvent(const PointerEvent &event);
+    QPointF screenPointOf(const PointerEvent &event) const;
+    void trackKeyboardTap(const PointerEvent &event);
     void handleWheelEvent(const emscripten::val &event);
     bool processWheel(const WheelEvent &event);
     Qt::WindowFlags fixTopLevelWindowFlags(Qt::WindowFlags) const;
@@ -214,6 +217,15 @@ private:
     Qt::WindowFlags m_flags = Qt::Widget;
 
     QPoint m_lastPointerMovePoint;
+
+    // Touch input: a press outside the focused text field. Its release closes
+    // the virtual keyboard unless the touch moved (a drag or scroll).
+    struct KeyboardTap {
+        int pointerId = 0;
+        QPointF pressPoint;
+        bool outsideField = false;
+    };
+    std::optional<KeyboardTap> m_keyboardTap;
 
     WId m_winId = 0;
     bool m_wantCapture = false;

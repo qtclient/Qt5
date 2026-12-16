@@ -386,6 +386,26 @@ bool QWasmInputContext::moveFocusOnEnter()
     return QMetaObject::invokeMethod(next, "forceActiveFocus", Qt::DirectConnection);
 }
 
+bool QWasmInputContext::focusedFieldContains(const QPointF &windowPoint) const
+{
+    if (!m_focusObject || !m_inputMethodAccepted)
+        return false;
+    // The rectangle the IME input element covers (updateGeometry), with the
+    // slop the touch gesture handler allows around it.
+    const QRectF field = QPlatformInputContext::inputItemRectangle();
+    return field.isValid() && field.adjusted(-8, -8, 8, 8).contains(windowPoint);
+}
+
+void QWasmInputContext::dismissKeyboard()
+{
+    if (!inputElementHasFocus())
+        return;
+    if (QWasmWindow *focusWindow = QWasmWindow::fromWindow(QGuiApplication::focusWindow()))
+        focusWindow->focus();
+    else
+        m_inputElement.call<void>("blur");
+}
+
 void QWasmInputContext::updateInputElement()
 {
     // Focusing the input element or the window's focus helper fires DOM focus
