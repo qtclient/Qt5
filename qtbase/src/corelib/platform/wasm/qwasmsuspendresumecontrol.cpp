@@ -105,80 +105,9 @@ void qtRegisterEventHandlerJs(int index) {
                      && !arg.ctrlKey && !arg.metaKey)
                 arg.preventDefault();
         };
-        // Mobile keyboard policy (with QWasmInputContext, touch input), opening
-        // half: the virtual keyboard opens when the user taps the focused text
-        // field, never because a text item merely holds Qt focus. iOS Safari
-        // raises the keyboard only for focus() on the user-gesture stack, and
-        // JSPI runs the C++ handlers after dispatch, so this handler focuses
-        // the IME input while the browser dispatches the touch:
-        //  - QWasmInputContext marks the input data-qt-text-field and sizes it
-        //    to the focused field (invisible, below the canvas);
-        //  - a press inside that rectangle focuses it;
-        //  - so does a tap's release inside it: a tap on another field, which
-        //    Qt focused on the press (if Qt has not handled the press yet, the
-        //    next tap opens the keyboard).
-        // This handler only ever opens the keyboard. Closing it (a tap outside
-        // the focused field) is decided in C++ from Qt's own state once Qt has
-        // delivered the press: QWasmWindow::trackKeyboardTap.
-        // Parenthesized: a comma outside parentheses would split EM_ASM's
-        // macro arguments.
-        let imePress = ({ x: 0, y: 0 });
-        let deepActiveElement = (() => {
-            let active = document.activeElement;
-            while (active && active.shadowRoot && active.shadowRoot.activeElement)
-                active = active.shadowRoot.activeElement;
-            return active;
-        });
-        let syncImeFocusOnGesture = ((arg) => {
-            if (!(arg instanceof Event))
-                return;
-            const type = arg.type;
-            if (type !== "pointerdown" && type !== "pointerup")
-                return;
-            if (arg.pointerType !== "touch" && arg.pointerType !== "pen")
-                return;
-            if (type === "pointerdown")
-                imePress = { x: arg.clientX, y: arg.clientY };
-            else if (Math.abs(arg.clientX - imePress.x) > 10 || Math.abs(arg.clientY - imePress.y) > 10)
-                return; // the end of a drag, not a tap
-            try {
-                let win = null;
-                for (const node of arg.composedPath()) {
-                    if (node && node.classList && node.classList.contains("qt-window")) {
-                        win = node;
-                        break;
-                    }
-                }
-                if (!win)
-                    return;
-                const input = win.querySelector(":scope > .qt-window-input-element");
-                if (!input || !input.hasAttribute("data-qt-text-field"))
-                    return;
-                const r = input.getBoundingClientRect();
-                const slop = 8;
-                if (!(r.width > 1 && arg.clientX >= r.left - slop && arg.clientX <= r.right + slop
-                      && arg.clientY >= r.top - slop && arg.clientY <= r.bottom + slop))
-                    return;
-                // Focused without a gesture (before the first touch, or the
-                // keyboard was dismissed) raises no keyboard on iOS: blur and
-                // focus again inside this one.
-                if (deepActiveElement() === input && input.qtKeyboardShown)
-                    return;
-                if (deepActiveElement() === input)
-                    input.blur();
-                input.focus({ preventScroll: true });
-                if (!input.qtKeyboardListener) {
-                    input.qtKeyboardListener = true;
-                    input.addEventListener("blur", () => { input.qtKeyboardShown = false; });
-                }
-                input.qtKeyboardShown = true;
-            } catch (e) {
-            }
-        });
         let handler = (arg) => {
 
             pinDispatchState(arg);
-            syncImeFocusOnGesture(arg);
 
             // Add event to event queue
             control.pendingEvents.push({

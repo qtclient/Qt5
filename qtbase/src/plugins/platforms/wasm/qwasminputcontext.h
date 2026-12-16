@@ -70,6 +70,9 @@ public:
     // Touch input: close the virtual keyboard (a tap outside the focused
     // field). The field keeps Qt focus; the next tap on it opens it again.
     void dismissKeyboard();
+    // Touch input: open the virtual keyboard for taps on the focused field
+    // of the window `windowElement` (a QWasmWindow's element).
+    static void installKeyboardGesture(emscripten::val windowElement);
 
 private:
     void updateInputElement();
@@ -87,6 +90,7 @@ private:
     bool m_touchInput = false;
     bool m_followsInputItem = false;
     bool m_teardownPending = false;
+    bool m_teardownNow = false;
     bool m_updatingInputElement = false;
     bool m_inputElementUpdatePending = false;
     QPointer<QObject> m_enterNextItem;

@@ -121,6 +121,12 @@ QWasmWindow::QWasmWindow(QWindow *w, QWasmDeadKeySupport *deadKeySupport,
     m_inputElement["style"].set("z-index", -2);
     m_inputElement["style"].set("opacity", 0);
     m_inputElement["style"].set("display", "");
+    // The element's box is the focused field's rectangle (see
+    // QWasmInputContext::updateGeometry): taps inside it open the keyboard,
+    // so neither padding nor border may grow it.
+    m_inputElement["style"].set("boxSizing", "border-box");
+    m_inputElement["style"].set("padding", "0");
+    m_inputElement["style"].set("border", "0");
     m_window.call<void>("appendChild", m_inputElement);
 
     // Hide the canvas from screen readers.
@@ -178,6 +184,7 @@ void QWasmWindow::registerEventHandlers()
     m_pointerLeaveCallback = QWasmEventHandler(m_window, "pointerleave",
         [this](emscripten::val event) { this->handlePointerEnterLeaveEvent(PointerEvent(EventType::PointerLeave, event)); }
     );
+    QWasmInputContext::installKeyboardGesture(m_window);
 
 #if QT_CONFIG(draganddrop)
     m_window.call<void>("setAttribute", emscripten::val("draggable"), emscripten::val("true"));
@@ -866,11 +873,12 @@ QPointF QWasmWindow::screenPointOf(const PointerEvent &event) const
 }
 
 // Mobile keyboard policy, closing half (the opening half needs the user
-// gesture and lives in QWasmSuspendResumeControl's event handler): a tap
+// gesture: QWasmInputContext::installKeyboardGesture): a tap
 // outside the focused text field closes the virtual keyboard. Decided from
 // Qt's own state when Qt has delivered the press (window system events are
-// synchronous here), so the field Qt focused on that press counts as inside,
-// and nothing the keyboard animation moves afterwards changes the outcome.
+// synchronous here), so the field Qt focused on that press (or its release)
+// counts as inside, and nothing the keyboard animation moves afterwards
+// changes the outcome.
 void QWasmWindow::trackKeyboardTap(const PointerEvent &event)
 {
     if (event.pointerType == PointerType::Mouse)
@@ -895,7 +903,11 @@ void QWasmWindow::trackKeyboardTap(const PointerEvent &event)
         break;
     case EventType::PointerUp:
         if (m_keyboardTap && m_keyboardTap->pointerId == event.pointerId) {
-            const bool outside = m_keyboardTap->outsideField;
+            // Outside the field focused on the press, and outside the one
+            // focused now: an item can take focus on the release, too.
+            const bool outside = m_keyboardTap->outsideField
+                    && !inputContext->focusedFieldContains(
+                            window()->mapFromGlobal(m_keyboardTap->pressPoint));
             m_keyboardTap.reset();
             if (outside)
                 inputContext->dismissKeyboard();

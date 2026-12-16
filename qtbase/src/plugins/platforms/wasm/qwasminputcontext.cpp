@@ -22,6 +22,81 @@
 #include <algorithm>
 #include <optional>
 
+#include <emscripten.h>
+
+// Mobile keyboard policy, opening half (QWasmWindow::trackKeyboardTap closes
+// it): the virtual keyboard opens when the user taps the focused text field,
+// never because a text item merely holds Qt focus. iOS Safari raises the
+// keyboard only for focus() on the stack of a user gesture's event, and Qt's
+// C++ handlers run after the browser dispatched the event (JSPI), so these
+// listeners focus the IME input element while the browser dispatches it.
+// QWasmInputContext marks the element data-qt-text-field and sizes it to the
+// focused field (invisible, below the canvas); a tap inside it focuses it:
+//  - on the press, when the field already had Qt focus;
+//  - on the release, when Qt has handled the press by then;
+//  - on the tap's click, otherwise: the browser dispatches it once Qt has
+//    handled the release, the event a Qt Quick text field takes focus on.
+EM_JS_DEPS(qwasminputcontext_keyboard_gesture, "$Emval");
+EM_JS(void, qt_wasm_install_keyboard_gesture, (emscripten::EM_VAL windowElement), {
+    const win = Emval.toValue(windowElement);
+    if (!win || win.qtKeyboardGesture)
+        return;
+    win.qtKeyboardGesture = true;
+    const slop = 8; // around the field
+    const tapDistance = 10; // a release further away ends a drag
+    let press = null;
+    let tap = false;
+    const openKeyboard = (x, y) => {
+        try {
+            const input = win.querySelector(":scope > .qt-window-input-element");
+            if (!input || !input.hasAttribute("data-qt-text-field"))
+                return;
+            const r = input.getBoundingClientRect();
+            if (!(r.width > 1 && x >= r.left - slop && x <= r.right + slop
+                  && y >= r.top - slop && y <= r.bottom + slop))
+                return;
+            const root = input.getRootNode();
+            const focused = root && root.activeElement === input;
+            if (focused && input.qtKeyboardShown)
+                return;
+            // Focused without a gesture (before the first touch, or after a
+            // keyboard dismissal) raises no keyboard on iOS: blur and focus
+            // again inside this one.
+            if (focused)
+                input.blur();
+            input.focus({ preventScroll: true });
+            if (!input.qtKeyboardListener) {
+                input.qtKeyboardListener = true;
+                input.addEventListener("blur", () => { input.qtKeyboardShown = false; });
+            }
+            input.qtKeyboardShown = true;
+        } catch (e) {
+        }
+    };
+    win.addEventListener("pointerdown", (event) => {
+        tap = false;
+        press = (event.pointerType === "touch" || event.pointerType === "pen") && event.isPrimary
+                ? { id: event.pointerId, x: event.clientX, y: event.clientY }
+                : null;
+        if (press)
+            openKeyboard(press.x, press.y);
+    }, true);
+    win.addEventListener("pointerup", (event) => {
+        if (!press || event.pointerId !== press.id)
+            return;
+        tap = Math.abs(event.clientX - press.x) <= tapDistance
+                && Math.abs(event.clientY - press.y) <= tapDistance;
+        if (tap)
+            openKeyboard(press.x, press.y);
+    }, true);
+    win.addEventListener("pointercancel", () => { press = null; tap = false; }, true);
+    win.addEventListener("click", () => {
+        if (tap)
+            openKeyboard(press.x, press.y);
+        tap = false;
+    }, true);
+});
+
 QT_BEGIN_NAMESPACE
 
 Q_LOGGING_CATEGORY(qLcQpaWasmInputContext, "qt.qpa.wasm.inputcontext")
@@ -266,7 +341,7 @@ void QWasmInputContext::updateGeometry()
         m_inputElement["style"].set("left", std::to_string(inputItemRectangle.x()) + "px");
         m_inputElement["style"].set("top", std::to_string(inputItemRectangle.y()) + "px");
         // The element covers the field (still invisible and below the canvas):
-        // the touch gesture handler (qwasmsuspendresumecontrol.cpp) opens the
+        // the keyboard gesture listeners (qt_wasm_install_keyboard_gesture) open the
         // virtual keyboard for taps inside this rectangle only.
         m_inputElement["style"].set("width", std::to_string(std::max(1, inputItemRectangle.width())) + "px");
         m_inputElement["style"].set("height", std::to_string(std::max(1, inputItemRectangle.height())) + "px");
@@ -398,15 +473,21 @@ bool QWasmInputContext::focusedFieldContains(const QPointF &windowPoint) const
     if (!m_focusObject || !m_inputMethodAccepted)
         return false;
     // The rectangle the IME input element covers (updateGeometry), with the
-    // slop the touch gesture handler allows around it.
+    // slop the keyboard gesture listeners allow around it.
     const QRectF field = QPlatformInputContext::inputItemRectangle();
     return field.isValid() && field.adjusted(-8, -8, 8, 8).contains(windowPoint);
+}
+
+void QWasmInputContext::installKeyboardGesture(emscripten::val windowElement)
+{
+    qt_wasm_install_keyboard_gesture(windowElement.as_handle());
 }
 
 void QWasmInputContext::dismissKeyboard()
 {
     if (!inputElementHasFocus())
         return;
+    qCDebug(qLcQpaWasmInputContext) << Q_FUNC_INFO;
     if (QWasmWindow *focusWindow = QWasmWindow::fromWindow(QGuiApplication::focusWindow()))
         focusWindow->focus();
     else
@@ -449,12 +530,18 @@ void QWasmInputContext::updateInputElementNow()
         // before it sets the new one). With the virtual keyboard up, tearing
         // the input down here closes the keyboard between two fields: decide
         // once those focus changes are done, on the next event loop pass.
-        if (inputElementHasFocus() && !m_teardownPending) {
-            m_teardownPending = true;
-            QTimer::singleShot(0, this, [this] {
-                m_teardownPending = false;
-                updateInputElement();
-            });
+        // Every update until then waits too (one focus change can bring
+        // several: the focus object, ImEnabled, the input panel).
+        if (inputElementHasFocus() && !m_teardownNow) {
+            if (!m_teardownPending) {
+                m_teardownPending = true;
+                QTimer::singleShot(0, this, [this] {
+                    m_teardownPending = false;
+                    m_teardownNow = true;
+                    updateInputElement();
+                    m_teardownNow = false;
+                });
+            }
             return;
         }
         if (!m_inputElement.isNull()) {
@@ -465,6 +552,7 @@ void QWasmInputContext::updateInputElementNow()
         }
         m_enterNextItem = nullptr;
 
+        qCDebug(qLcQpaWasmInputContext) << Q_FUNC_INFO << "tearing down the input";
         if (focusWindow) {
             focusWindow->focus();
         } else {
@@ -554,6 +642,7 @@ void QWasmInputContext::updateInputElementNow()
     // fields. Until then the window's focus helper keeps the key events, so a
     // hardware keyboard still types into the field.
     if (m_touchInput && !inputElementHasFocus()) {
+        qCDebug(qLcQpaWasmInputContext) << Q_FUNC_INFO << "keyboard not up: keys go to the focus helper";
         focusWindow->focus();
         return;
     }
