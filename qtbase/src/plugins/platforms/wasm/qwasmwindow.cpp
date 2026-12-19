@@ -460,8 +460,14 @@ void QWasmWindow::setGeometry(const QRect &rect)
 
     QSizeF canvasSize = clientAreaRect.size() * devicePixelRatio();
 
-    m_canvas.set("width", canvasSize.width());
-    m_canvas.set("height", canvasSize.height());
+    // Assigning canvas.width/height clears the drawing buffer (and reallocates a
+    // WebGL one) even when the value is unchanged: write only a new size.
+    const unsigned canvasWidth = unsigned(canvasSize.width());
+    const unsigned canvasHeight = unsigned(canvasSize.height());
+    if (m_canvas["width"].as<unsigned>() != canvasWidth)
+        m_canvas.set("width", canvasWidth);
+    if (m_canvas["height"].as<unsigned>() != canvasHeight)
+        m_canvas.set("height", canvasHeight);
 
     bool shouldInvalidate = true;
     if (!m_state.testFlag(Qt::WindowFullScreen) && !m_state.testFlag(Qt::WindowMaximized)) {

@@ -329,6 +329,11 @@ void QWasmInputContext::updateGeometry()
 
     const QWindow *focusWindow = QGuiApplication::focusWindow();
     if (!m_focusObject || !focusWindow || !m_inputMethodAccepted) {
+        // Parked at the corner; no field rectangle is ever this one.
+        const QRect parked(0, 0, -1, -1);
+        if (m_inputElementRect == parked)
+            return;
+        m_inputElementRect = parked;
         m_inputElement["style"].set("left", "0px");
         m_inputElement["style"].set("top", "0px");
     } else {
@@ -337,6 +342,11 @@ void QWasmInputContext::updateGeometry()
         Q_ASSERT(m_inputMethodAccepted);
 
         const QRect inputItemRectangle = QPlatformInputContext::inputItemRectangle().toRect();
+        // Typing moves the cursor, not the field: no DOM writes (each one can
+        // make iOS re-scroll the focused input into view).
+        if (m_inputElementRect == inputItemRectangle)
+            return;
+        m_inputElementRect = inputItemRectangle;
         qCDebug(qLcQpaWasmInputContext) << Q_FUNC_INFO << "propagating inputItemRectangle:" << inputItemRectangle;
         m_inputElement["style"].set("left", std::to_string(inputItemRectangle.x()) + "px");
         m_inputElement["style"].set("top", std::to_string(inputItemRectangle.y()) + "px");
@@ -561,6 +571,7 @@ void QWasmInputContext::updateInputElementNow()
         }
 
         m_inputElement = emscripten::val::null();
+        m_inputElementRect.reset();
         return;
     }
 
@@ -568,7 +579,12 @@ void QWasmInputContext::updateInputElementNow()
     Q_ASSERT(m_focusObject);
     Q_ASSERT(m_inputMethodAccepted);
 
-    m_inputElement = focusWindow->inputElement();
+    emscripten::val inputElement = focusWindow->inputElement();
+    if (!inputElement.strictlyEquals(m_inputElement)) {
+        m_inputElement = inputElement;
+        m_inputElementRect.reset();
+        updateGeometry();
+    }
 
     qCDebug(qLcQpaWasmInputContext) << Q_FUNC_INFO << QRectF::fromDOMRect(m_inputElement.call<emscripten::val>("getBoundingClientRect"));
 

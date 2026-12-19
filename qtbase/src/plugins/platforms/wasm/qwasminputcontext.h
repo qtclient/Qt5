@@ -9,6 +9,9 @@
 #include <qpa/qplatforminputcontext.h>
 #include <private/qstdweb_p.h>
 #include <QtCore/qloggingcategory.h>
+#include <QtCore/qrect.h>
+
+#include <optional>
 #include <QtCore/qpointer.h>
 
 #include <emscripten/bind.h>
@@ -95,6 +98,8 @@ private:
     bool m_inputElementUpdatePending = false;
     QPointer<QObject> m_enterNextItem;
     emscripten::val m_inputElement = emscripten::val::null();
+    // Last rectangle written to m_inputElement's style (updateGeometry).
+    std::optional<QRect> m_inputElementRect;
     QPair<int, int> rangesPair;
 };
 

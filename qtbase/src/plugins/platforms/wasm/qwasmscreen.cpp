@@ -240,6 +240,15 @@ void QWasmScreen::invalidateSize()
 
 void QWasmScreen::setGeometry(const QRect &rect)
 {
+    // window and visualViewport "resize" both land here, and iOS Safari fires
+    // the latter many times while the touch keyboard (and its suggestion bar)
+    // animates or the page scrolls the focused input into view. When neither
+    // the screen nor the zoom changed there is nothing to propagate: resizing
+    // the maximized windows again resets their canvas (a full WebGL frame).
+    const qreal dpr = devicePixelRatio();
+    if (rect == m_geometry && qFuzzyCompare(dpr, m_appliedDevicePixelRatio))
+        return;
+    m_appliedDevicePixelRatio = dpr;
     m_geometry = rect;
     QWindowSystemInterface::handleScreenGeometryChange(QPlatformScreen::screen(), geometry(),
                                                        availableGeometry());
