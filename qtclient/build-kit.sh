@@ -59,6 +59,10 @@ case "$KIT" in
     PLATFORM_ARGS="-platform win32-msvc"
     CMAKE_EXTRA="-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl"
     ;;
+  linux-*)
+    # Configure fails instead of leaving the X11 plugin out when a library is missing.
+    PLATFORM_ARGS="-feature-xcb"
+    ;;
   wasm_multithread)
     [[ -n "$HOST_PREFIX" ]] || { echo "[kit] wasm needs <host-prefix>" >&2; exit 1; }
     command -v emcc >/dev/null || { echo "[kit] wasm needs emcc on PATH" >&2; exit 1; }

@@ -71,8 +71,16 @@ jobs:
         if: steps.published.outputs.yes != '1' && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build zstd libgl1-mesa-dev libxkbcommon-dev \
-            libx11-xcb-dev libxcb-cursor-dev libxcb-xinerama0-dev \
+          # Everything Qt's xcb platform plugin checks for: without one of them
+          # it is left out, and no Linux program of this kit opens a window.
+          sudo apt-get install -y ninja-build zstd libgl1-mesa-dev \
+            libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev libxi-dev \
+            libxrender-dev libsm-dev libice-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-cursor-dev libxcb-glx0-dev libxcb-icccm4-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-randr0-dev \
+            libxcb-render-util0-dev libxcb-shape0-dev libxcb-shm0-dev \
+            libxcb-sync-dev libxcb-util-dev libxcb-xfixes0-dev \
+            libxcb-xinerama0-dev libxcb-xkb-dev \
             libfontconfig1-dev libfreetype6-dev libdbus-1-dev
       - name: Build deps (macOS)
         if: steps.published.outputs.yes != '1' && runner.os == 'macOS'
