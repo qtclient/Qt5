@@ -9,6 +9,7 @@
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qthread.h>
+#include <QtCore/qtimer.h>
 #include <QtCore/private/qstdweb_p.h>
 #include <QtCore/private/qwasmglobal_p.h>
 #include <QtCore/private/qoffsetstringarray_p.h>
@@ -20,9 +21,12 @@
 #include <emscripten.h>
 #include <emscripten/val.h>
 
+#include <utility>
+
 QT_BEGIN_NAMESPACE
 
 using namespace Qt::StringLiterals;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -227,6 +231,7 @@ void QNetworkReplyWasmImplPrivate::setup(QNetworkAccessManager::Operation op, co
 
     outgoingData = data;
     request = req;
+    originalRequest = req;
     url = request.url();
     operation = op;
 
@@ -343,14 +348,9 @@ void QNetworkReplyWasmImplPrivate::doSendRequest()
             init.set("redirect", val("manual"));
 
         fetchContext->abortController = val::global("AbortController").new_();
-        val signal = fetchContext->abortController["signal"];
-        if (const int timeout = request.transferTimeout(); timeout > 0) {
-            val abortSignals = val::array();
-            abortSignals.call<void>("push", signal);
-            abortSignals.call<void>("push", val::global("AbortSignal").call<val>("timeout", timeout));
-            signal = val::global("AbortSignal").call<val>("any", abortSignals);
-        }
-        init.set("signal", signal);
+        init.set("signal", fetchContext->abortController["signal"]);
+        fetchContext->timeout = request.transferTimeoutAsDuration();
+        startTransferTimeout(fetchContext);
 
         val promise = val::global("fetch")(val(url.toString().toStdString()), init);
         fetchContext->state = FetchContext::State::SENT;
@@ -363,10 +363,50 @@ void QNetworkReplyWasmImplPrivate::doSendRequest()
     state = Working;
 }
 
+/*!
+    \internal
+    The transfer timeout is an inactivity timeout (QNetworkRequest::setTransferTimeout()),
+    not a deadline for the whole transfer like AbortSignal.timeout(): it runs while a
+    step waits for the browser.
+*/
+void QNetworkReplyWasmImplPrivate::startTransferTimeout(FetchContext *context)
+{
+    if (context->timeout <= 0ms)
+        return;
+    if (!context->timeoutTimer) {
+        context->timeoutTimer = new QTimer;
+        context->timeoutTimer->setSingleShot(true);
+        QObject::connect(context->timeoutTimer, &QTimer::timeout, context->timeoutTimer,
+                         [context]() { transferTimedOut(context); });
+    }
+    context->timeoutState = FetchContext::TimeoutState::Waiting;
+    context->timeoutTimer->start(context->timeout);
+}
+
+void QNetworkReplyWasmImplPrivate::transferTimedOut(FetchContext *context)
+{
+    // If the main thread was busy, data may have arrived without the browser having had
+    // a turn to deliver it: give it one.
+    if (context->timeoutState == FetchContext::TimeoutState::Waiting) {
+        context->timeoutState = FetchContext::TimeoutState::LastTurn;
+        context->timeoutTimer->start(100ms);
+        return;
+    }
+    // The pending promise rejects, and fetchFailed() reports the error.
+    context->timeoutState = FetchContext::TimeoutState::TimedOut;
+    context->abortController.call<void>("abort");
+}
+
 QNetworkReplyWasmImplPrivate *QNetworkReplyWasmImplPrivate::liveReply(FetchContext *context,
                                                                        bool finalStep)
 {
     std::unique_lock lock{ context->mutex };
+    // Every fetch ends in a call that is final or finds the reply gone, on the main
+    // thread, before anyone may free the context.
+    if (finalStep || context->state != FetchContext::State::SENT)
+        delete std::exchange(context->timeoutTimer, nullptr);
+    else if (context->timeoutTimer)
+        context->timeoutTimer->stop();
     switch (context->state) {
     case FetchContext::State::SENT:
         if (finalStep)
@@ -425,6 +465,7 @@ void QNetworkReplyWasmImplPrivate::readNextChunk(FetchContext *context)
     qstdweb::PromiseCallbacks callbacks;
     callbacks.thenFunc = [context](val result) { chunkReceived(context, result); };
     callbacks.catchFunc = [context](val error) { fetchFailed(context, error); };
+    startTransferTimeout(context);
     qstdweb::Promise::adoptPromise(context->reader.call<val>("read"), std::move(callbacks));
 }
 
@@ -460,7 +501,7 @@ void QNetworkReplyWasmImplPrivate::fetchFailed(FetchContext *context, emscripten
     const QString message = error["message"].isString()
             ? QString::fromStdString(error["message"].as<std::string>())
             : QStringLiteral("Network error");
-    if (name == "TimeoutError")
+    if (context->timeoutState == FetchContext::TimeoutState::TimedOut)
         reply->emitReplyError(QNetworkReply::TimeoutError, QStringLiteral("Operation timed out"));
     else if (name == "AbortError")
         reply->emitReplyError(QNetworkReply::OperationCanceledError, QStringLiteral("Operation canceled"));

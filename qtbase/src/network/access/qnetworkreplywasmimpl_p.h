@@ -28,12 +28,14 @@
 #include <emscripten.h>
 #include <emscripten/val.h>
 
+#include <chrono>
 #include <memory>
 #include <mutex>
 
 QT_BEGIN_NAMESPACE
 
 class QIODevice;
+class QTimer;
 
 class QNetworkReplyWasmImplPrivate;
 class QNetworkReplyWasmImpl: public QNetworkReply
@@ -89,6 +91,10 @@ struct FetchContext
     // Main thread only.
     emscripten::val abortController = emscripten::val::undefined();
     emscripten::val reader = emscripten::val::undefined();
+    enum class TimeoutState { Waiting, LastTurn, TimedOut };
+    TimeoutState timeoutState{ TimeoutState::Waiting };
+    std::chrono::milliseconds timeout{ 0 };
+    QTimer *timeoutTimer{ nullptr }; // gone before the context, see liveReply()
     int status = 0;
     qint64 received = 0;
     qint64 total = 0;
@@ -138,6 +144,9 @@ public:
     static void readNextChunk(FetchContext *context);
     static void chunkReceived(FetchContext *context, emscripten::val result);
     static void fetchFailed(FetchContext *context, emscripten::val error);
+    // Aborts the fetch when no data arrives for the request's transfer timeout.
+    static void startTransferTimeout(FetchContext *context);
+    static void transferTimedOut(FetchContext *context);
     // Locks the context; returns the live reply, or null after handling a
     // canceled / destroyed reply (the context may be freed then).
     static QNetworkReplyWasmImplPrivate *liveReply(FetchContext *context, bool finalStep);
