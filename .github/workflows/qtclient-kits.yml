@@ -6,6 +6,15 @@ name: 'qtclient kits'
 
 on:
   workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA to publish kits for (default, the branch head); published kits are kept
+        type: string
+        default: ''
+      macos_runner:
+        description: Set by idleot/release scripts/mac-runner-once.sh; leave empty for GitHub's machines
+        type: string
+        default: ''
   push:
     branches: [master]
 
@@ -14,7 +23,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: qtclient-kits-${{ github.sha }}
+  group: qtclient-kits-${{ inputs.commit || github.sha }}
   cancel-in-progress: false
 
 env:
@@ -38,7 +47,8 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.kit }}
-    runs-on: ${{ matrix.runner }}
+    # macos_runner: one-time label of a Mac lent to this run.
+    runs-on: ${{ matrix.kit == 'macos-arm64' && inputs.macos_runner || matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.commit || github.sha }}
           sparse-checkout: ${{ env.SPARSE }}
 
       - uses: oras-project/setup-oras@v1
@@ -63,7 +74,7 @@ jobs:
         id: published
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
-          if oras manifest fetch "$IMAGE:${GITHUB_SHA::12}-${{ matrix.kit }}" >/dev/null 2>&1; then
+          if oras manifest fetch "$IMAGE:$(git rev-parse --short=12 HEAD)-${{ matrix.kit }}" >/dev/null 2>&1; then
             echo "yes=1" >> "$GITHUB_OUTPUT"
           fi
 
@@ -117,6 +128,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.commit || github.sha }}
           sparse-checkout: ${{ env.SPARSE }}
 
       - uses: oras-project/setup-oras@v1
@@ -125,7 +137,7 @@ jobs:
         id: published
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
-          if oras manifest fetch "$IMAGE:${GITHUB_SHA::12}-wasm_multithread" >/dev/null 2>&1; then
+          if oras manifest fetch "$IMAGE:$(git rev-parse --short=12 HEAD)-wasm_multithread" >/dev/null 2>&1; then
             echo "yes=1" >> "$GITHUB_OUTPUT"
           fi
           echo "emsdk=$(cat qtclient/emsdk-version)" >> "$GITHUB_OUTPUT"
@@ -139,7 +151,7 @@ jobs:
           sudo apt-get install -y ninja-build zstd libegl1 libgl1 libopengl0 \
             libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64
           mkdir -p "$RUNNER_TEMP/pull" "$RUNNER_TEMP/host"
-          oras pull "$IMAGE:${GITHUB_SHA::12}-linux-x64" -o "$RUNNER_TEMP/pull"
+          oras pull "$IMAGE:$(git rev-parse --short=12 HEAD)-linux-x64" -o "$RUNNER_TEMP/pull"
           zstd -d -c "$RUNNER_TEMP/pull/qt-prefix.tar.zst" | tar -xf - -C "$RUNNER_TEMP/host"
 
       - uses: mymindstorm/setup-emsdk@v14
