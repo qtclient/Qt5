@@ -101,6 +101,8 @@ private:
     // m_suspendResume should be created first and destroyed early as other fields depend on it
     std::shared_ptr<QWasmSuspendResumeControl> m_suspendResume;
 
+    std::unique_ptr<QWasmEventHandler> m_onWindowResize;
+    std::unique_ptr<QWasmEventHandler> m_onViewportResize;
     mutable QWasmFontDatabase *m_fontDb;
     mutable QWasmServices *m_desktopServices;
     mutable QHash<QWindow *, QWasmBackingStore *> m_backingStores;

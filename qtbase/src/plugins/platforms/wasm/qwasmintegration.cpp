@@ -135,24 +135,18 @@ QWasmIntegration::QWasmIntegration()
     }
     setContainerElements(filtered);
 
-    // install browser window resize handler
-    emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, EM_TRUE,
-                                   [](int, const EmscriptenUiEvent *, void *) -> EM_BOOL {
-                                       // This resize event is called when the HTML window is
-                                       // resized. Depending on the page layout the elements might
-                                       // also have been resized, so we update the Qt screen sizes
-                                       // (and canvas render sizes).
-                                       if (QWasmIntegration *integration = QWasmIntegration::get())
-                                           integration->resizeAllScreens();
-                                       return EM_FALSE;
-                                   });
-
-    // install visualViewport resize handler which picks up size and scale change on mobile.
-    emscripten::val visualViewport = emscripten::val::global("window")["visualViewport"];
-    if (!visualViewport.isUndefined()) {
-        visualViewport.call<void>("addEventListener", val("resize"),
-                                  val::module_property("qtResizeAllScreens"));
-    }
+    // Browser window and visualViewport (zoom, mobile keyboard) resizes: depending on
+    // the page layout the elements might also have been resized, so update the Qt screen
+    // sizes (and canvas render sizes). A resize runs application code (QML bindings),
+    // which may suspend: like every native event it has to go through
+    // QWasmSuspendResumeControl. Called straight from the browser there is no promising()
+    // frame under it, and the SuspendError unwinds half of the resize.
+    const auto onResize = [this](emscripten::val) { resizeAllScreens(); };
+    const emscripten::val window = emscripten::val::global("window");
+    m_onWindowResize = std::make_unique<QWasmEventHandler>(window, "resize", onResize);
+    const emscripten::val visualViewport = window["visualViewport"];
+    if (!visualViewport.isUndefined())
+        m_onViewportResize = std::make_unique<QWasmEventHandler>(visualViewport, "resize", onResize);
 #if QT_CONFIG(draganddrop)
     m_drag = std::make_unique<QWasmDrag>();
 #endif
@@ -160,13 +154,8 @@ QWasmIntegration::QWasmIntegration()
 
 QWasmIntegration::~QWasmIntegration()
 {
-    // Remove event listener
-    emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, EM_TRUE, nullptr);
-    emscripten::val visualViewport = emscripten::val::global("window")["visualViewport"];
-    if (!visualViewport.isUndefined()) {
-        visualViewport.call<void>("removeEventListener", val("resize"),
-                          val::module_property("qtResizeAllScreens"));
-    }
+    m_onWindowResize.reset();
+    m_onViewportResize.reset();
 
     delete m_fontDb;
     delete m_desktopServices;
