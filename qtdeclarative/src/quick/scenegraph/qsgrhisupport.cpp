@@ -88,6 +88,8 @@ void QSGRhiSupport::applySettings()
             m_rhiBackend = QRhi::Vulkan;
         } else if (rhiBackend == QByteArrayLiteral("metal")) {
             m_rhiBackend = QRhi::Metal;
+        } else if (rhiBackend == QByteArrayLiteral("webgpu")) {
+            m_rhiBackend = QRhi::WebGPU;
         } else if (rhiBackend == QByteArrayLiteral("null")) {
             m_rhiBackend = QRhi::Null;
         } else {
@@ -1157,6 +1159,12 @@ QSGRhiSupport::RhiCreateResult QSGRhiSupport::createRhi(QQuickWindow *window, QS
         QRhiNullInitParams rhiParams;
         rhi = QRhi::create(backend, &rhiParams, flags, nullptr, rhiAdapter);
     }
+#ifdef Q_OS_WASM
+    if (backend == QRhi::WebGPU) {
+        QRhiWebGPUInitParams rhiParams;
+        rhi = QRhi::create(backend, &rhiParams, flags, nullptr, rhiAdapter);
+    }
+#endif
 #if QT_CONFIG(opengl)
     if (backend == QRhi::OpenGLES2) {
         const QSurfaceFormat format = window->requestedFormat();

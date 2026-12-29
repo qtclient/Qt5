@@ -198,6 +198,10 @@ QSGRenderLoop *QSGRenderLoop::instance()
                 loopType = BasicRenderLoop;
                 break;
 
+            case QRhi::WebGPU: // the browser's device belongs to the main thread
+                loopType = BasicRenderLoop;
+                break;
+
             case QRhi::D3D11:
                 // The threaded loop's model may not be suitable for DXGI
                 // due to the possibility of having the main thread (with

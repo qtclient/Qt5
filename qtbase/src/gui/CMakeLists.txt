@@ -389,6 +389,27 @@ qt_internal_extend_target(Gui CONDITION QT_FEATURE_opengl
         rhi/qrhigles2.cpp rhi/qrhigles2_p.h
 )
 
+# WebGPU: the bindings are an Emscripten port that every program linking Gui
+# passes to the linker, so the package is installed with the kit.
+qt_internal_extend_target(Gui CONDITION WASM
+    SOURCES
+        rhi/qrhiwebgpu.cpp rhi/qrhiwebgpu_p.h
+    INCLUDE_DIRECTORIES
+        ../3rdparty/emdawnwebgpu/webgpu/include
+        ../3rdparty/emdawnwebgpu/webgpu_cpp/include
+)
+if(WASM)
+    # The bindings' C++ header is C++20.
+    set_source_files_properties(rhi/qrhiwebgpu.cpp PROPERTIES
+        COMPILE_OPTIONS "-std=gnu++20" SKIP_PRECOMPILE_HEADERS ON)
+    set(emdawnwebgpu_dir "${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/emdawnwebgpu")
+    target_link_options(Gui INTERFACE
+        "$<BUILD_INTERFACE:--use-port=${emdawnwebgpu_dir}/emdawnwebgpu.port.py>"
+        "$<INSTALL_INTERFACE:--use-port=$<INSTALL_PREFIX>/emdawnwebgpu/emdawnwebgpu.port.py>"
+        -Wno-experimental)
+    qt_install(DIRECTORY "${emdawnwebgpu_dir}/" DESTINATION emdawnwebgpu)
+endif()
+
 qt_internal_extend_target(Gui CONDITION MACOS
     SOURCES
         platform/macos/qcocoanativeinterface.mm

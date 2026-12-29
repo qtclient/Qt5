@@ -8831,6 +8831,10 @@ QRhi::~QRhi()
     delete d;
 }
 
+#ifdef Q_OS_WASM
+QRhiImplementation *qrhi_newWebGPU(QRhiWebGPUInitParams *params); // qrhiwebgpu.cpp (C++20)
+#endif
+
 QRhiImplementation *QRhiImplementation::newInstance(QRhi::Implementation impl, QRhiInitParams *params, QRhiNativeHandles *importDevice)
 {
     QRhiImplementation *d = nullptr;
@@ -8893,6 +8897,13 @@ QRhiImplementation *QRhiImplementation::newInstance(QRhi::Implementation impl, Q
         qWarning("This platform has no Direct3D 12 support");
         break;
 #endif
+    case QRhi::WebGPU:
+#ifdef Q_OS_WASM
+        d = qrhi_newWebGPU(static_cast<QRhiWebGPUInitParams *>(params));
+#else
+        qWarning("This platform has no WebGPU support");
+#endif
+        break;
     }
 
     return d;
@@ -9198,6 +9209,8 @@ const char *QRhi::backendName(Implementation impl)
         return "Metal";
     case QRhi::D3D12:
         return "D3D12";
+    case QRhi::WebGPU:
+        return "WebGPU";
     }
 
     Q_UNREACHABLE_RETURN("Unknown");

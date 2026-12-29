@@ -113,6 +113,9 @@ void QSGDefaultContext::renderContextInitialized(QSGRenderContext *renderContext
         {
             m_distanceFieldAntialiasing = QSGGlyphNode::GrayAntialiasing;
         }
+        // As the browser's OpenGL ES: text looks the same on either backend.
+        if (rc->rhi()->backend() == QRhi::WebGPU)
+            m_distanceFieldAntialiasing = QSGGlyphNode::GrayAntialiasing;
     }
 #endif
 

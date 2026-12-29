@@ -1,0 +1,18 @@
+[
+    {
+        "Id": "emdawnwebgpu",
+        "Name": "Emdawnwebgpu",
+        "QDocModule": "qtgui",
+        "Description": "Dawn's webgpu.h for Emscripten, on top of the browser's WebGPU.",
+        "QtUsage": "The WebGPU backend of QRhi on WebAssembly.",
+
+        "Homepage": "https://dawn.googlesource.com/dawn",
+        "Version": "20261222.150506",
+        "DownloadLocation": "https://github.com/google/dawn/releases/tag/v$<VERSION>",
+        "License": "BSD 3-Clause \"New\" or \"Revised\" License and MIT License",
+        "LicenseId": "BSD-3-Clause AND MIT",
+        "LicenseFiles": ["webgpu/src/LICENSE", "webgpu_cpp/LICENSE"],
+        "Copyright": "Copyright 2017-2025 The Dawn & Tint Authors and The Emscripten Authors",
+        "Comment": "Unmodified release package; installed to <prefix>/emdawnwebgpu for the final link."
+    }
+]

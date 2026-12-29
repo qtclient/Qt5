@@ -40,6 +40,18 @@ struct Q_GUI_EXPORT QRhiNullNativeHandles : public QRhiNativeHandles
 {
 };
 
+#ifdef Q_OS_WASM
+struct Q_GUI_EXPORT QRhiWebGPUInitParams : public QRhiInitParams
+{
+};
+
+struct Q_GUI_EXPORT QRhiWebGPUNativeHandles : public QRhiNativeHandles
+{
+    void *device = nullptr; // WGPUDevice
+    void *queue = nullptr;  // WGPUQueue
+};
+#endif
+
 #if QT_CONFIG(opengl) || defined(Q_QDOC)
 
 class QOpenGLContext;
