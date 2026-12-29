@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><style>html,body,#s{margin:0;width:640px;height:480px;overflow:hidden}</style><div id=s></div><script src=qtloader.js></script><script src=webgputest.js></script><script>
+// ?b=opengl|webgpu backend, &m=<samples>, &e=<browser name>
+(async () => {
+  const q = new URLSearchParams(location.search), backend = q.get('b');
+  window.tag = backend + '-' + q.get('e');
+  const options = {};
+  if (backend === 'webgpu') {
+    const adapter = await navigator.gpu.requestAdapter();
+    const device = await adapter.requestDevice({ requiredFeatures: ['float32-filterable'].filter(f => adapter.features.has(f)) });
+    let errors = 0;
+    device.addEventListener('uncapturederror', e => { if (errors++ < 12) console.log('GPUERROR ' + e.error.message.slice(0, 700)); });
+    device.lost.then(l => console.log('LOST ' + l.message));
+    options.preinitializedWebGPUDevice = device;
+  }
+  const environment = { QSG_RHI_BACKEND: backend };
+  if (q.get('m')) environment.QSG_SAMPLES = q.get('m');
+  try {
+    await qtLoad({ ...options, qt: { containerElements: [document.getElementById('s')], entryFunction: window.webgputest_entry,
+                                     environment, onExit: e => console.log('EXIT ' + JSON.stringify(e) + '\nDONE') } });
+  } catch (e) { console.log('LOADERR ' + (e.stack || e)); }
+})();
+</script>
