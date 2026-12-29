@@ -69,38 +69,40 @@ QNetworkReplyWasmImplPrivate::QNetworkReplyWasmImplPrivate()
     , downloadBufferCurrentSize(0)
     , totalDownloadSize(0)
     , percentFinished(0)
-    , m_fetchContext(nullptr)
 {
+}
+
+std::shared_ptr<FetchContext> FetchContext::create(QNetworkReplyWasmImplPrivate *reply)
+{
+    // The JavaScript handles belong to the main thread: free them there, whoever is last.
+    return std::shared_ptr<FetchContext>(new FetchContext(reply), [](FetchContext *context) {
+        if (emscripten_is_main_runtime_thread())
+            delete context;
+        else
+            qwasmglobal::runOnMainThreadAsync([context]() { delete context; });
+    });
+}
+
+void FetchContext::abort(const std::shared_ptr<FetchContext> &context)
+{
+    // The fetch may settle before this runs; it then aborts nothing.
+    qwasmglobal::runOnMainThreadAsync([context]() {
+        context->abortController.call<void>("abort");
+    });
 }
 
 QNetworkReplyWasmImplPrivate::~QNetworkReplyWasmImplPrivate()
 {
-
-    if (m_fetchContext) { // fetch has been initiated
-        std::unique_lock lock{ m_fetchContext->mutex };
-
-        if (m_fetchContext->state == FetchContext::State::SCHEDULED
-            || m_fetchContext->state == FetchContext::State::SENT
-            || m_fetchContext->state == FetchContext::State::CANCELED) {
-            // The in-flight promise's callback frees the context; aborting
-            // makes it settle now instead of when the transfer ends.
-            const bool sent = m_fetchContext->state == FetchContext::State::SENT;
-            m_fetchContext->reply = nullptr;
-            m_fetchContext->state = FetchContext::State::TO_BE_DESTROYED;
-            if (sent) {
-                FetchContext *context = m_fetchContext;
-                lock.unlock();
-                qwasmglobal::runOnMainThreadAsync([context]() {
-                    context->abortController.call<void>("abort");
-                });
-            }
-        } else if (m_fetchContext->state == FetchContext::State::FINISHED) {
-            lock.unlock();
-            delete m_fetchContext;
-            m_fetchContext = nullptr;
-        }
-    }
-
+    if (!m_fetchContext) // no fetch was initiated
+        return;
+    std::unique_lock lock{ m_fetchContext->mutex };
+    // Aborting makes the promise settle now instead of when the transfer ends.
+    const bool sent = m_fetchContext->state == FetchContext::State::SENT;
+    m_fetchContext->reply = nullptr;
+    m_fetchContext->state = FetchContext::State::CANCELED;
+    lock.unlock();
+    if (sent)
+        FetchContext::abort(m_fetchContext);
 }
 
 QNetworkReplyWasmImpl::QNetworkReplyWasmImpl(QObject *parent)
@@ -173,13 +175,9 @@ void QNetworkReplyWasmImplPrivate::setCanceled()
             if (m_fetchContext->state == FetchContext::State::SCHEDULED
                 || m_fetchContext->state == FetchContext::State::SENT)
                 m_fetchContext->state = FetchContext::State::CANCELED;
-            if (sent) {
-                FetchContext *context = m_fetchContext;
-                lock.unlock();
-                qwasmglobal::runOnMainThreadAsync([context]() {
-                    context->abortController.call<void>("abort");
-                });
-            }
+            lock.unlock();
+            if (sent)
+                FetchContext::abort(m_fetchContext);
         }
     }
 
@@ -274,7 +272,7 @@ void QNetworkReplyWasmImplPrivate::doSendRequest()
     Q_Q(QNetworkReplyWasmImpl);
     totalDownloadSize = 0;
 
-    m_fetchContext = new FetchContext(this);
+    m_fetchContext = FetchContext::create(this);
     if (outgoingDataBuffer) { // sequential upload data, buffered by _q_bufferOutgoingData
         m_fetchContext->requestData.resize(outgoingDataBuffer->size());
         outgoingDataBuffer->read(m_fetchContext->requestData.data(), outgoingDataBuffer->size());
@@ -288,10 +286,6 @@ void QNetworkReplyWasmImplPrivate::doSendRequest()
         std::unique_lock lock{ fetchContext->mutex };
         if (fetchContext->state == FetchContext::State::CANCELED) {
             fetchContext->state = FetchContext::State::FINISHED;
-            return;
-        } else if (fetchContext->state == FetchContext::State::TO_BE_DESTROYED) {
-            lock.unlock();
-            delete fetchContext;
             return;
         }
         const auto reply = fetchContext->reply;
@@ -369,7 +363,7 @@ void QNetworkReplyWasmImplPrivate::doSendRequest()
     not a deadline for the whole transfer like AbortSignal.timeout(): it runs while a
     step waits for the browser.
 */
-void QNetworkReplyWasmImplPrivate::startTransferTimeout(FetchContext *context)
+void QNetworkReplyWasmImplPrivate::startTransferTimeout(const std::shared_ptr<FetchContext> &context)
 {
     if (context->timeout <= 0ms)
         return;
@@ -377,7 +371,7 @@ void QNetworkReplyWasmImplPrivate::startTransferTimeout(FetchContext *context)
         context->timeoutTimer = new QTimer;
         context->timeoutTimer->setSingleShot(true);
         QObject::connect(context->timeoutTimer, &QTimer::timeout, context->timeoutTimer,
-                         [context]() { transferTimedOut(context); });
+                         [context = context.get()]() { transferTimedOut(context); });
     }
     context->timeoutState = FetchContext::TimeoutState::Waiting;
     context->timeoutTimer->start(context->timeout);
@@ -397,12 +391,11 @@ void QNetworkReplyWasmImplPrivate::transferTimedOut(FetchContext *context)
     context->abortController.call<void>("abort");
 }
 
-QNetworkReplyWasmImplPrivate *QNetworkReplyWasmImplPrivate::liveReply(FetchContext *context,
+QNetworkReplyWasmImplPrivate *QNetworkReplyWasmImplPrivate::liveReply(const std::shared_ptr<FetchContext> &context,
                                                                        bool finalStep)
 {
     std::unique_lock lock{ context->mutex };
-    // Every fetch ends in a call that is final or finds the reply gone, on the main
-    // thread, before anyone may free the context.
+    // Every fetch ends in a call that is final or finds the reply gone, on the main thread.
     if (finalStep || context->state != FetchContext::State::SENT)
         delete std::exchange(context->timeoutTimer, nullptr);
     else if (context->timeoutTimer)
@@ -412,12 +405,8 @@ QNetworkReplyWasmImplPrivate *QNetworkReplyWasmImplPrivate::liveReply(FetchConte
         if (finalStep)
             context->state = FetchContext::State::FINISHED;
         return context->reply;
-    case FetchContext::State::TO_BE_DESTROYED:
-        lock.unlock();
-        delete context;
-        return nullptr;
     case FetchContext::State::CANCELED:
-        // The reply already reported the cancel; stop here.
+        // The reply already reported the cancel or is gone; stop here.
         context->state = FetchContext::State::FINISHED;
         return nullptr;
     default:
@@ -425,7 +414,7 @@ QNetworkReplyWasmImplPrivate *QNetworkReplyWasmImplPrivate::liveReply(FetchConte
     }
 }
 
-void QNetworkReplyWasmImplPrivate::responseReceived(FetchContext *context, emscripten::val response)
+void QNetworkReplyWasmImplPrivate::responseReceived(const std::shared_ptr<FetchContext> &context, emscripten::val response)
 {
     using emscripten::val;
     const auto reply = liveReply(context, false);
@@ -459,7 +448,7 @@ void QNetworkReplyWasmImplPrivate::responseReceived(FetchContext *context, emscr
     readNextChunk(context);
 }
 
-void QNetworkReplyWasmImplPrivate::readNextChunk(FetchContext *context)
+void QNetworkReplyWasmImplPrivate::readNextChunk(const std::shared_ptr<FetchContext> &context)
 {
     using emscripten::val;
     qstdweb::PromiseCallbacks callbacks;
@@ -469,7 +458,7 @@ void QNetworkReplyWasmImplPrivate::readNextChunk(FetchContext *context)
     qstdweb::Promise::adoptPromise(context->reader.call<val>("read"), std::move(callbacks));
 }
 
-void QNetworkReplyWasmImplPrivate::chunkReceived(FetchContext *context, emscripten::val result)
+void QNetworkReplyWasmImplPrivate::chunkReceived(const std::shared_ptr<FetchContext> &context, emscripten::val result)
 {
     const bool done = result["done"].as<bool>();
     const auto reply = liveReply(context, done);
@@ -492,7 +481,7 @@ void QNetworkReplyWasmImplPrivate::chunkReceived(FetchContext *context, emscript
     reply->setReplyFinished();
 }
 
-void QNetworkReplyWasmImplPrivate::fetchFailed(FetchContext *context, emscripten::val error)
+void QNetworkReplyWasmImplPrivate::fetchFailed(const std::shared_ptr<FetchContext> &context, emscripten::val error)
 {
     const auto reply = liveReply(context, true);
     if (!reply)

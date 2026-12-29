@@ -75,14 +75,16 @@ class QNetworkReplyWasmImplPrivate;
     through promises adopted by QWasmSuspendResumeControl, so every callback
     runs as a Qt event (safe under JSPI, where a raw JS-to-wasm call while the
     main thread is suspended would run on its stack). Exactly one promise is in
-    flight per fetch; its callback frees the context once the reply is gone.
-    A mutex guards the state because the reply may be destroyed on another
-    thread.
+    flight per fetch. The reply, the promise's callbacks and a pending abort
+    share the context. A mutex guards the state because the reply may be
+    destroyed on another thread.
 */
 struct FetchContext
 {
-    enum class State { SCHEDULED, SENT, FINISHED, CANCELED, TO_BE_DESTROYED };
-    FetchContext(QNetworkReplyWasmImplPrivate *networkReply) : reply(networkReply) { }
+    enum class State { SCHEDULED, SENT, FINISHED, CANCELED };
+    static std::shared_ptr<FetchContext> create(QNetworkReplyWasmImplPrivate *reply);
+    // Aborts a sent fetch, from any thread.
+    static void abort(const std::shared_ptr<FetchContext> &context);
     QNetworkReplyWasmImplPrivate *reply{ nullptr };
     std::mutex mutex;
     QByteArray requestData;
@@ -98,6 +100,9 @@ struct FetchContext
     int status = 0;
     qint64 received = 0;
     qint64 total = 0;
+
+private:
+    explicit FetchContext(QNetworkReplyWasmImplPrivate *networkReply) : reply(networkReply) { }
 };
 
 class QNetworkReplyWasmImplPrivate: public QNetworkReplyPrivate
@@ -140,20 +145,19 @@ public:
     std::shared_ptr<QRingBuffer> outgoingDataBuffer;
 
     // Fetch steps, on the main thread, each from an adopted promise.
-    static void responseReceived(FetchContext *context, emscripten::val response);
-    static void readNextChunk(FetchContext *context);
-    static void chunkReceived(FetchContext *context, emscripten::val result);
-    static void fetchFailed(FetchContext *context, emscripten::val error);
+    static void responseReceived(const std::shared_ptr<FetchContext> &context, emscripten::val response);
+    static void readNextChunk(const std::shared_ptr<FetchContext> &context);
+    static void chunkReceived(const std::shared_ptr<FetchContext> &context, emscripten::val result);
+    static void fetchFailed(const std::shared_ptr<FetchContext> &context, emscripten::val error);
     // Aborts the fetch when no data arrives for the request's transfer timeout.
-    static void startTransferTimeout(FetchContext *context);
+    static void startTransferTimeout(const std::shared_ptr<FetchContext> &context);
     static void transferTimedOut(FetchContext *context);
-    // Locks the context; returns the live reply, or null after handling a
-    // canceled / destroyed reply (the context may be freed then).
-    static QNetworkReplyWasmImplPrivate *liveReply(FetchContext *context, bool finalStep);
+    // Locks the context; returns the live reply, or null for a canceled / destroyed one.
+    static QNetworkReplyWasmImplPrivate *liveReply(const std::shared_ptr<FetchContext> &context, bool finalStep);
 
     static QNetworkReply::NetworkError statusCodeFromHttp(int httpStatusCode, const QUrl &url);
 
-    FetchContext *m_fetchContext;
+    std::shared_ptr<FetchContext> m_fetchContext;
     void setReplyFinished();
     void setCanceled();
 
