@@ -7,6 +7,7 @@
 #include <QtCore/qfile.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qset.h>
+#include <QtCore/qstandardpaths.h>
 #include <QtCore/qtemporarydir.h>
 #include <QtCore/qdebug.h>
 #include <QtCore/qlibraryinfo.h>
@@ -463,6 +464,81 @@ static void replaceShaderContents(QShader *shaderPack,
     }
 }
 
+// The external tools of --wgsl: beside qsb (the qtclient kits install them there), else on PATH.
+static QString wgslTool(const QString &name)
+{
+    const QString own = QStandardPaths::findExecutable(name, { QCoreApplication::applicationDirPath() });
+    return own.isEmpty() ? QStandardPaths::findExecutable(name) : own;
+}
+
+// spirv-opt gives a sampler split from its texture the texture's binding: it moves to group 1.
+static QByteArray samplersToGroup1(QByteArray spirv)
+{
+    enum { OpTypeSampler = 26, OpTypePointer = 32, OpVariable = 59, OpDecorate = 71, DescriptorSet = 34 };
+    auto *w = reinterpret_cast<quint32 *>(spirv.data());
+    const qsizetype count = spirv.size() / 4;
+    QSet<quint32> types;
+    QSet<quint32> variables;
+    for (const bool decorate : { false, true }) { // decorations come before the types
+        for (qsizetype i = 5; i < count && (w[i] >> 16); i += w[i] >> 16) {
+            const quint32 op = w[i] & 0xffff;
+            if (decorate) {
+                if (op == OpDecorate && w[i + 2] == DescriptorSet && variables.contains(w[i + 1]))
+                    w[i + 3] = 1;
+            } else if (op == OpTypeSampler || (op == OpTypePointer && types.contains(w[i + 3]))) {
+                types.insert(w[i + 1]);
+            } else if (op == OpVariable && types.contains(w[i + 1])) {
+                variables.insert(w[i + 2]);
+            }
+        }
+    }
+    return spirv;
+}
+
+// Adds WGSL for every SPIR-V shader of the pack. Texture n is @group(0) @binding(n), its sampler
+// @group(1) @binding(n). A shader WGSL cannot express is left without one and reported.
+static bool addWgsl(QShader *shaderPack, const QString &inputFilename)
+{
+    const QString spirvOpt = wgslTool(QLatin1String("spirv-opt"));
+    const QString naga = wgslTool(QLatin1String("naga"));
+    if (spirvOpt.isEmpty() || naga.isEmpty()) {
+        printError("--wgsl needs spirv-opt (SPIRV-Tools) and naga (naga-cli) beside qsb or on PATH");
+        return false;
+    }
+    QTemporaryDir tempDir;
+    if (!tempDir.isValid()) {
+        printError("Failed to create temporary directory");
+        return false;
+    }
+    const QString split = tempDir.path() + QLatin1String("/qsb_wgsl_temp_split.spv");
+    const QString result = tempDir.path() + QLatin1String("/qsb_wgsl_temp_out.wgsl");
+    const auto keys = shaderPack->availableShaders();
+    for (const QShaderKey &k : keys) {
+        if (k.source() != QShader::SpirvShader)
+            continue;
+        const QString in = writeTemp(tempDir, QLatin1String("qsb_wgsl_temp.spv"), shaderPack->shader(k), FileType::Binary);
+        if (in.isEmpty())
+            return false;
+        QFile::remove(result);
+        QByteArray output;
+        QByteArray errorOutput;
+        const bool made = runProcess(spirvOpt, { QLatin1String("--split-combined-image-sampler"), in,
+                                                 QLatin1String("-o"), split }, &output, &errorOutput)
+                && writeToFile(samplersToGroup1(readFile(split, FileType::Binary)), split, FileType::Binary)
+                && runProcess(naga, { QLatin1String("--keep-coordinate-space"), split, result }, &output, &errorOutput);
+        if (!made) {
+            if (!silent)
+                printError("%s: no WGSL (variant %s)\n%s\n%s", qPrintable(inputFilename),
+                           qPrintable(sourceVariantStr(k.sourceVariant())), output.constData(), errorOutput.constData());
+            continue;
+        }
+        // As in GLSL, a texture may be read inside branches and loops.
+        const QByteArray code = "diagnostic(off, derivative_uniformity);\n" + readFile(result, FileType::Text);
+        shaderPack->setShader({ QShader::WgslShader, QShaderVersion(100), k.sourceVariant() }, QShaderCode(code, "main"));
+    }
+    return true;
+}
+
 static bool generateDepfile(QFile &depfile, const QString &inputFilename,
                             const QString &outputFilename)
 {
@@ -611,6 +687,8 @@ int main(int argc, char **argv)
     cmdLineParser.addOption(debugInfoOption);
     QCommandLineOption spirvOptOption("O", QObject::tr("Invoke spirv-opt (external tool) to optimize SPIR-V for performance."));
     cmdLineParser.addOption(spirvOptOption);
+    QCommandLineOption wgslOption("wgsl", QObject::tr("Also generate WGSL for WebGPU from the SPIR-V. Invokes spirv-opt and naga (external tools)."));
+    cmdLineParser.addOption(wgslOption);
     QCommandLineOption outputOption({ "o", "output" },
                                      QObject::tr("Output file for the shader pack."),
                                      QObject::tr("filename"));
@@ -1053,6 +1131,9 @@ int main(int argc, char **argv)
                 }
             }
         }
+
+        if (cmdLineParser.isSet(wgslOption) && !addWgsl(&bs, fn))
+            return 1;
 
         if (cmdLineParser.isSet(outputOption))
             writeToFile(bs.serialized(qsbVersion), cmdLineParser.value(outputOption), FileType::Binary);

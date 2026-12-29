@@ -102,5 +102,6 @@ echo "[kit] $KIT: configuring $(native_path "$PREFIX")"
   echo "[kit] $KIT: install failed (no Qt6Config.cmake under $PREFIX)" >&2
   exit 1
 }
-[[ "$KIT" == wasm_multithread ]] && cp "$HERE/emsdk-version" "$PREFIX/emsdk-version"
+case "$KIT" in macos-*|linux-*) bash "$HERE/build-wgsl-tools.sh" "$PREFIX" ;; esac
+if [[ "$KIT" == wasm_multithread ]]; then cp "$HERE/emsdk-version" "$PREFIX/emsdk-version"; fi
 echo "[kit] $KIT: installed $PREFIX"

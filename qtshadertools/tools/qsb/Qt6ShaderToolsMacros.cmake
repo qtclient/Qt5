@@ -12,7 +12,7 @@
 #     Specify GLSL, HLSL, MSL to override the versions to generate.
 #         Note: follows qsb and GLSL-style version syntax, e.g. "300 es,330".
 #     Specify NOGLSL, NOHLSL, or NOMSL to skip generating a given language.
-#         SPIR-V is always generated.
+#         SPIR-V is always generated. For WebAssembly, WGSL is generated as well.
 #     Specify PRECOMPILE to trigger invoking native tools where applicable.
 #         F.ex. with HLSL enabled it passes -c to qsb which in turn runs fxc to store DXBC instead of HLSL.
 #     Specify BATCHABLE to enable generating batchable vertex shader variants.
@@ -155,6 +155,11 @@ function(_qt_internal_add_shaders_impl target resourcename)
             endif()
             list(APPEND qsb_args "--msl")
             list(APPEND qsb_args "${metal_lang_versions}")
+        endif()
+
+        # The browser's WebGPU reads WGSL.
+        if (EMSCRIPTEN)
+            list(APPEND qsb_args "--wgsl")
         endif()
 
         if (arg_VIEW_COUNT)
