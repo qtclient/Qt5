@@ -83,7 +83,7 @@ EMSCRIPTEN_WEBGL_CONTEXT_HANDLE QWasmOpenGLContext::createEmscriptenContext(cons
 
     attributes.powerPreference = EM_WEBGL_POWER_PREFERENCE_HIGH_PERFORMANCE;
     attributes.failIfMajorPerformanceCaveat = false;
-    attributes.antialias = true;
+    attributes.antialias = format.samples() > 1; // as on desktop: only when asked for
     attributes.enableExtensionsByDefault = true;
     attributes.majorVersion = 2; // try highest supported version ES3.0 / WebGL 2.0
     attributes.minorVersion = 0; // emscripten only supports minor version 0
