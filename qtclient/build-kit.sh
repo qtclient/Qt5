@@ -59,6 +59,10 @@ case "$KIT" in
     PLATFORM_ARGS="-platform win32-msvc"
     CMAKE_EXTRA="-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl"
     ;;
+  macos-*)
+    # macOS 27's SDK has dup3, older systems do not: with it, QProcess fails there.
+    PLATFORM_ARGS="-no-feature-dup3"
+    ;;
   linux-*)
     # Configure fails instead of leaving the X11 plugin out when a library is missing.
     PLATFORM_ARGS="-feature-xcb"
